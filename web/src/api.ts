@@ -1,0 +1,70 @@
+import type { AppSettings, StatusResponse, TvChannel, YoutubeSource } from './types';
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    ...init,
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(body || `HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  getStatus: () => request<StatusResponse>('/api/status'),
+  getSettings: () => request<AppSettings>('/api/settings'),
+  updateSettings: (patch: Partial<AppSettings>) =>
+    request<AppSettings>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+
+  getSources: () => request<YoutubeSource[]>('/api/sources'),
+  importSources: (mode: 'csv' | 'opml' | 'urls', content: string) =>
+    request<{ added: number; total: number; failed: string[] }>('/api/sources/import', {
+      method: 'POST',
+      body: JSON.stringify({ mode, content }),
+    }),
+  updateSource: (id: number, patch: { enabled?: boolean; name?: string }) =>
+    request<YoutubeSource>(`/api/sources/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  deleteSource: (id: number) =>
+    request<{ deleted: boolean }>(`/api/sources/${id}`, { method: 'DELETE' }),
+  pollAllSources: () =>
+    request<{ polled: number; added: number; errors: string[] }>('/api/sources/poll', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  pollSource: (id: number) =>
+    request<{ fetched: number; added: number }>(`/api/sources/${id}/poll`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
+  getChannels: () => request<TvChannel[]>('/api/channels'),
+  createChannel: (payload: Record<string, unknown>) =>
+    request<TvChannel>('/api/channels', { method: 'POST', body: JSON.stringify(payload) }),
+  updateChannel: (id: number, payload: Record<string, unknown>) =>
+    request<TvChannel>(`/api/channels/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+  deleteChannel: (id: number) =>
+    request<{ deleted: boolean }>(`/api/channels/${id}`, { method: 'DELETE' }),
+
+  addDaypart: (channelId: number, payload: Record<string, unknown>) =>
+    request(`/api/channels/${channelId}/dayparts`, { method: 'POST', body: JSON.stringify(payload) }),
+  deleteDaypart: (daypartId: number) =>
+    request(`/api/dayparts/${daypartId}`, { method: 'DELETE' }),
+
+  rebuildSchedule: (preserveCurrentSlot = false) =>
+    request<{ channelsScheduled: number; slotsCreated: number }>('/api/schedule/rebuild', {
+      method: 'POST',
+      body: JSON.stringify({ preserveCurrentSlot }),
+    }),
+
+  testJellyfin: (url: string, apiKey: string) =>
+    request<{ ok: boolean; serverName?: string; version?: string; error?: string }>(
+      '/api/jellyfin/test',
+      { method: 'POST', body: JSON.stringify({ url, apiKey }) },
+    ),
+  getJellyfinLibraries: () => request<Array<{ id: string; name: string }>>('/api/jellyfin/libraries'),
+  getJellyfinGenres: (libraryId?: string) =>
+    request<string[]>(`/api/jellyfin/genres${libraryId ? `?libraryId=${encodeURIComponent(libraryId)}` : ''}`),
+  getJellyfinPlaylists: () => request<Array<{ id: string; name: string }>>('/api/jellyfin/playlists'),
+};

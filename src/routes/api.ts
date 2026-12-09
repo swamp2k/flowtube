@@ -1,0 +1,407 @@
+import type { FastifyInstance } from 'fastify';
+import type { DB, DaypartRow, ScheduleSlotRow, TvChannelRow, YoutubeSourceRow } from '../db/index.js';
+import { getSettings, updateSettings, type AppSettings } from '../services/settings.js';
+import { reevaluateAllVideos } from '../services/bouncer.js';
+import {
+  parseOpml,
+  parseTakeoutCsv,
+  pollAllSources,
+  pollSource,
+  resolveChannelInput,
+  upsertSources,
+  type ParsedChannelInput,
+} from '../services/youtube.js';
+import { getCurrentSlot, rebuildAllSchedules } from '../services/scheduler.js';
+import {
+  listJellyfinGenres,
+  listJellyfinLibraries,
+  listJellyfinPlaylists,
+  testJellyfinConnection,
+} from '../services/jellyfin.js';
+import type { StreamManager } from '../services/streamer.js';
+import { toSqliteIso } from '../utils/time.js';
+
+export function registerApiRoutes(
+  app: FastifyInstance,
+  db: DB,
+  streamer: StreamManager,
+): void {
+  // Health check
+  app.get('/api/health', async () => ({ ok: true, time: new Date().toISOString() }));
+
+  // Live Status View: currently airing per channel, next up, active viewers, counts
+  app.get('/api/status', async () => {
+    const now = new Date();
+    const nowIso = toSqliteIso(now);
+
+    const channels = db
+      .prepare('SELECT * FROM tv_channels ORDER BY channel_number ASC')
+      .all() as TvChannelRow[];
+
+    const channelStatuses = channels.map((ch) => {
+      const current = getCurrentSlot(db, ch.id, now);
+      const next = db
+        .prepare(
+          `SELECT * FROM schedule_slots
+           WHERE tv_channel_id = ? AND start_time >= ?
+           ORDER BY start_time ASC LIMIT 1`,
+        )
+        .get(ch.id, current ? current.end_time : nowIso) as ScheduleSlotRow | undefined;
+
+      const sourceCount = (
+        db
+          .prepare('SELECT COUNT(*) as c FROM channel_source_map WHERE tv_channel_id = ?')
+          .get(ch.id) as { c: number }
+      ).c;
+
+      return {
+        channel: ch,
+        viewers: streamer.getViewerCount(ch.id),
+        sourceCount,
+        currentSlot: current,
+        nextSlot: next ?? null,
+      };
+    });
+
+    const stats = {
+      totalChannels: channels.length,
+      totalSources: (db.prepare('SELECT COUNT(*) as c FROM youtube_sources').get() as { c: number }).c,
+      totalVideos: (db.prepare('SELECT COUNT(*) as c FROM videos').get() as { c: number }).c,
+      graveyardVideos: (
+        db.prepare("SELECT COUNT(*) as c FROM videos WHERE bouncer_status = 'graveyard'").get() as { c: number }
+      ).c,
+      blockedVideos: (
+        db.prepare("SELECT COUNT(*) as c FROM videos WHERE bouncer_status = 'blocked'").get() as { c: number }
+      ).c,
+      activeViewers: streamer.getTotalViewers(),
+    };
+
+    return { now: nowIso, stats, channels: channelStatuses };
+  });
+
+  // Settings
+  app.get('/api/settings', async () => getSettings(db));
+
+  app.put<{ Body: Partial<AppSettings> }>('/api/settings', async (req) => {
+    const before = getSettings(db);
+    const updated = updateSettings(db, req.body ?? {});
+
+    // Re-evaluate vote bouncer statuses if bouncer settings changed
+    const bouncerChanged =
+      before.vote_bouncer_min_ratio !== updated.vote_bouncer_min_ratio ||
+      before.vote_bouncer_action !== updated.vote_bouncer_action;
+    if (bouncerChanged) {
+      reevaluateAllVideos(db);
+    }
+
+    return updated;
+  });
+
+  // YouTube Sources (Subscriptions)
+  app.get('/api/sources', async () => {
+    const sources = db
+      .prepare(
+        `SELECT ys.*,
+                (SELECT COUNT(*) FROM videos v WHERE v.youtube_source_id = ys.id) AS video_count,
+                (SELECT COUNT(*) FROM videos v WHERE v.youtube_source_id = ys.id AND v.bouncer_status = 'blocked') AS blocked_count,
+                (SELECT COUNT(*) FROM videos v WHERE v.youtube_source_id = ys.id AND v.bouncer_status = 'graveyard') AS graveyard_count
+         FROM youtube_sources ys
+         ORDER BY ys.name COLLATE NOCASE ASC`,
+      )
+      .all();
+    return sources;
+  });
+
+  // Import via CSV, OPML, or newline-separated URLs/handles/IDs
+  app.post<{
+    Body: {
+      mode: 'csv' | 'opml' | 'urls';
+      content: string;
+    };
+  }>('/api/sources/import', async (req, reply) => {
+    const { mode, content } = req.body ?? {};
+    if (!content || typeof content !== 'string') {
+      return reply.code(400).send({ error: 'content is required' });
+    }
+
+    let parsed: ParsedChannelInput[] = [];
+    const failed: string[] = [];
+
+    if (mode === 'csv') {
+      parsed = parseTakeoutCsv(content);
+    } else if (mode === 'opml') {
+      parsed = parseOpml(content);
+    } else if (mode === 'urls') {
+      const lines = content
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      for (const line of lines) {
+        const resolved = await resolveChannelInput(line);
+        if (resolved) parsed.push(resolved);
+        else failed.push(line);
+      }
+    } else {
+      return reply.code(400).send({ error: 'Invalid import mode (use csv, opml, or urls)' });
+    }
+
+    const result = upsertSources(db, parsed);
+    return { ...result, failed };
+  });
+
+  app.patch<{ Params: { id: string }; Body: { enabled?: boolean; name?: string } }>(
+    '/api/sources/:id',
+    async (req, reply) => {
+      const id = Number(req.params.id);
+      const existing = db.prepare('SELECT * FROM youtube_sources WHERE id = ?').get(id) as
+        | YoutubeSourceRow
+        | undefined;
+      if (!existing) return reply.code(404).send({ error: 'Source not found' });
+
+      const name = req.body?.name?.trim() || existing.name;
+      const enabled = req.body?.enabled !== undefined ? (req.body.enabled ? 1 : 0) : existing.enabled;
+      db.prepare('UPDATE youtube_sources SET name = ?, enabled = ? WHERE id = ?').run(name, enabled, id);
+      return db.prepare('SELECT * FROM youtube_sources WHERE id = ?').get(id);
+    },
+  );
+
+  app.delete<{ Params: { id: string } }>('/api/sources/:id', async (req) => {
+    const id = Number(req.params.id);
+    db.prepare('DELETE FROM youtube_sources WHERE id = ?').run(id);
+    return { deleted: true };
+  });
+
+  app.post('/api/sources/poll', async () => {
+    const res = await pollAllSources(db);
+    return res;
+  });
+
+  app.post<{ Params: { id: string } }>('/api/sources/:id/poll', async (req, reply) => {
+    const id = Number(req.params.id);
+    const source = db.prepare('SELECT * FROM youtube_sources WHERE id = ?').get(id) as
+      | YoutubeSourceRow
+      | undefined;
+    if (!source) return reply.code(404).send({ error: 'Source not found' });
+    return await pollSource(db, source);
+  });
+
+  // TV Channels
+  app.get('/api/channels', async () => {
+    const channels = db
+      .prepare('SELECT * FROM tv_channels ORDER BY channel_number ASC')
+      .all() as TvChannelRow[];
+
+    return channels.map((ch) => {
+      const sourceIds = (
+        db
+          .prepare('SELECT youtube_source_id FROM channel_source_map WHERE tv_channel_id = ?')
+          .all(ch.id) as Array<{ youtube_source_id: number }>
+      ).map((r) => r.youtube_source_id);
+
+      const dayparts = db
+        .prepare('SELECT * FROM dayparts WHERE tv_channel_id = ? ORDER BY start_time ASC')
+        .all(ch.id) as DaypartRow[];
+
+      return { ...ch, sourceIds, dayparts };
+    });
+  });
+
+  app.post<{
+    Body: {
+      channel_number: number;
+      name: string;
+      logo_url?: string | null;
+      post_prime_source?: TvChannelRow['post_prime_source'];
+      post_prime_config?: Record<string, unknown>;
+      post_prime_start?: string;
+      allow_movie_overrun?: boolean;
+      enabled?: boolean;
+      sourceIds?: number[];
+    };
+  }>('/api/channels', async (req, reply) => {
+    const b = req.body;
+    if (!b?.name?.trim() || !Number.isInteger(Number(b.channel_number))) {
+      return reply.code(400).send({ error: 'channel_number (integer) and name are required' });
+    }
+
+    try {
+      const info = db
+        .prepare(
+          `INSERT INTO tv_channels
+            (channel_number, name, logo_url, post_prime_source, post_prime_config, post_prime_start, allow_movie_overrun, enabled)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          Number(b.channel_number),
+          b.name.trim(),
+          b.logo_url?.trim() || null,
+          b.post_prime_source ?? 'off',
+          JSON.stringify(b.post_prime_config ?? {}),
+          b.post_prime_start ?? '22:30',
+          b.allow_movie_overrun === false ? 0 : 1,
+          b.enabled === false ? 0 : 1,
+        );
+
+      const channelId = Number(info.lastInsertRowid);
+      if (Array.isArray(b.sourceIds) && b.sourceIds.length > 0) {
+        const mapStmt = db.prepare(
+          'INSERT OR IGNORE INTO channel_source_map (tv_channel_id, youtube_source_id) VALUES (?, ?)',
+        );
+        for (const sid of b.sourceIds) mapStmt.run(channelId, Number(sid));
+      }
+
+      const created = db.prepare('SELECT * FROM tv_channels WHERE id = ?').get(channelId);
+      return reply.code(201).send(created);
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.put<{
+    Params: { id: string };
+    Body: {
+      channel_number?: number;
+      name?: string;
+      logo_url?: string | null;
+      post_prime_source?: TvChannelRow['post_prime_source'];
+      post_prime_config?: Record<string, unknown>;
+      post_prime_start?: string;
+      allow_movie_overrun?: boolean;
+      enabled?: boolean;
+      sourceIds?: number[];
+    };
+  }>('/api/channels/:id', async (req, reply) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT * FROM tv_channels WHERE id = ?').get(id) as
+      | TvChannelRow
+      | undefined;
+    if (!existing) return reply.code(404).send({ error: 'Channel not found' });
+
+    const b = req.body ?? {};
+    const tx = db.transaction(() => {
+      db.prepare(
+        `UPDATE tv_channels
+         SET channel_number = ?, name = ?, logo_url = ?, post_prime_source = ?,
+             post_prime_config = ?, post_prime_start = ?, allow_movie_overrun = ?, enabled = ?
+         WHERE id = ?`,
+      ).run(
+        b.channel_number !== undefined ? Number(b.channel_number) : existing.channel_number,
+        b.name !== undefined ? b.name.trim() : existing.name,
+        b.logo_url !== undefined ? (b.logo_url?.trim() || null) : existing.logo_url,
+        b.post_prime_source ?? existing.post_prime_source,
+        b.post_prime_config !== undefined ? JSON.stringify(b.post_prime_config) : existing.post_prime_config,
+        b.post_prime_start ?? existing.post_prime_start,
+        b.allow_movie_overrun !== undefined ? (b.allow_movie_overrun ? 1 : 0) : existing.allow_movie_overrun,
+        b.enabled !== undefined ? (b.enabled ? 1 : 0) : existing.enabled,
+        id,
+      );
+
+      if (Array.isArray(b.sourceIds)) {
+        db.prepare('DELETE FROM channel_source_map WHERE tv_channel_id = ?').run(id);
+        const ins = db.prepare(
+          'INSERT OR IGNORE INTO channel_source_map (tv_channel_id, youtube_source_id) VALUES (?, ?)',
+        );
+        for (const sid of b.sourceIds) ins.run(id, Number(sid));
+      }
+    });
+
+    try {
+      tx();
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+
+    const updated = db.prepare('SELECT * FROM tv_channels WHERE id = ?').get(id) as TvChannelRow;
+    const sourceIds = (
+      db
+        .prepare('SELECT youtube_source_id FROM channel_source_map WHERE tv_channel_id = ?')
+        .all(id) as Array<{ youtube_source_id: number }>
+    ).map((r) => r.youtube_source_id);
+    const dayparts = db
+      .prepare('SELECT * FROM dayparts WHERE tv_channel_id = ? ORDER BY start_time ASC')
+      .all(id);
+    return { ...updated, sourceIds, dayparts };
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/channels/:id', async (req) => {
+    const id = Number(req.params.id);
+    db.prepare('DELETE FROM tv_channels WHERE id = ?').run(id);
+    return { deleted: true };
+  });
+
+  // Per-channel Dayparts
+  app.post<{
+    Params: { id: string };
+    Body: {
+      name: string;
+      start_time: string;
+      end_time: string;
+      min_duration_sec?: number;
+      max_duration_sec?: number;
+      min_vote_ratio?: number;
+    };
+  }>('/api/channels/:id/dayparts', async (req, reply) => {
+    const channelId = Number(req.params.id);
+    const b = req.body;
+    if (!b?.name?.trim() || !b?.start_time || !b?.end_time) {
+      return reply.code(400).send({ error: 'name, start_time, and end_time are required' });
+    }
+    const info = db
+      .prepare(
+        `INSERT INTO dayparts (tv_channel_id, name, start_time, end_time, min_duration_sec, max_duration_sec, min_vote_ratio)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        channelId,
+        b.name.trim(),
+        b.start_time,
+        b.end_time,
+        Number(b.min_duration_sec ?? 0),
+        Number(b.max_duration_sec ?? 0),
+        Number(b.min_vote_ratio ?? 0),
+      );
+    const created = db.prepare('SELECT * FROM dayparts WHERE id = ?').get(info.lastInsertRowid);
+    return reply.code(201).send(created);
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/dayparts/:id', async (req) => {
+    db.prepare('DELETE FROM dayparts WHERE id = ?').run(Number(req.params.id));
+    return { deleted: true };
+  });
+
+  // Schedule & Manual Rebuild EPG
+  app.post<{ Body?: { preserveCurrentSlot?: boolean } }>('/api/schedule/rebuild', async (req) => {
+    const res = await rebuildAllSchedules(db, {
+      preserveCurrentSlot: Boolean(req.body?.preserveCurrentSlot),
+    });
+    return res;
+  });
+
+  app.get<{ Params: { channelId: string } }>('/api/schedule/:channelId', async (req) => {
+    const channelId = Number(req.params.channelId);
+    const slots = db
+      .prepare(
+        `SELECT * FROM schedule_slots
+         WHERE tv_channel_id = ?
+         ORDER BY start_time ASC LIMIT 100`,
+      )
+      .all(channelId);
+    return slots;
+  });
+
+  // Jellyfin helper endpoints for Settings & Post-Prime-Time Picker
+  app.post<{ Body: { url?: string; apiKey?: string } }>('/api/jellyfin/test', async (req) => {
+    const settings = getSettings(db);
+    const url = req.body?.url ?? settings.jellyfin_url;
+    const apiKey = req.body?.apiKey ?? settings.jellyfin_api_key;
+    return await testJellyfinConnection(url, apiKey);
+  });
+
+  app.get('/api/jellyfin/libraries', async () => listJellyfinLibraries(db));
+
+  app.get<{ Querystring: { libraryId?: string } }>('/api/jellyfin/genres', async (req) =>
+    listJellyfinGenres(db, req.query.libraryId),
+  );
+
+  app.get('/api/jellyfin/playlists', async () => listJellyfinPlaylists(db));
+}

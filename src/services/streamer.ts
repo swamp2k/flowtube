@@ -1,0 +1,397 @@
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { promisify } from 'node:util';
+import type { ServerResponse } from 'node:http';
+import type { DB, ScheduleSlotRow } from '../db/index.js';
+import { getCurrentSlot } from './scheduler.js';
+import { buildJellyfinStreamUrl } from './jellyfin.js';
+
+const execFileAsync = promisify(execFile);
+
+export interface ResolvedStreamSource {
+  urls: string[];
+  headers?: Record<string, string>;
+}
+
+export interface StreamerDeps {
+  resolveYoutubeUrl?: (videoId: string) => Promise<ResolvedStreamSource>;
+  gracePeriodMs?: number;
+  logger?: { info: (msg: string) => void; warn: (msg: string) => void; error: (msg: string) => void };
+}
+
+/**
+ * Resolve raw ad-free YouTube stream URL(s) on demand via yt-dlp (no personal cookies).
+ */
+export async function defaultResolveYoutubeUrl(videoId: string): Promise<ResolvedStreamSource> {
+  const { stdout } = await execFileAsync(
+    'yt-dlp',
+    [
+      '--no-playlist',
+      '--no-warnings',
+      '-f',
+      'best[height<=1080][ext=mp4]/bestvideo[height<=1080][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best',
+      '--get-url',
+      `https://www.youtube.com/watch?v=${videoId}`,
+    ],
+    { timeout: 25000 },
+  );
+
+  const urls = stdout
+    .split(/\r?\n/)
+    .map((u) => u.trim())
+    .filter((u) => u.startsWith('http'));
+
+  if (urls.length === 0) {
+    throw new Error(`yt-dlp returned no playable URLs for ${videoId}`);
+  }
+  return { urls };
+}
+
+/**
+ * Build ffmpeg arguments for MPEG-TS output with fast pre-input seeking.
+ */
+export function buildFfmpegArgs(params: {
+  slot: ScheduleSlotRow | null;
+  seekOffsetSec: number;
+  remainingSec: number;
+  sourceUrls: string[];
+}): string[] {
+  const { slot, seekOffsetSec, remainingSec, sourceUrls } = params;
+  const commonOut = [
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-tune',
+    'zerolatency',
+    '-b:v',
+    '3500k',
+    '-maxrate',
+    '4000k',
+    '-bufsize',
+    '7000k',
+    '-pix_fmt',
+    'yuv420p',
+    '-g',
+    '60',
+    '-c:a',
+    'aac',
+    '-b:a',
+    '128k',
+    '-ar',
+    '48000',
+    '-ac',
+    '2',
+    '-f',
+    'mpegts',
+    '-mpegts_flags',
+    '+resend_headers',
+    '-muxdelay',
+    '0',
+    'pipe:1',
+  ];
+
+  // Maintenance or empty channel slate
+  if (!slot || slot.item_type === 'maintenance' || sourceUrls.length === 0) {
+    const slateDuration = Math.max(10, Math.min(remainingSec || 60, 3600));
+    return [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-re',
+      '-f',
+      'lavfi',
+      '-i',
+      `color=c=0x0f172a:s=1280x720:r=30:d=${slateDuration}`,
+      '-f',
+      'lavfi',
+      '-i',
+      `anullsrc=r=48000:cl=stereo:d=${slateDuration}`,
+      '-shortest',
+      ...commonOut,
+    ];
+  }
+
+  const args: string[] = ['-hide_banner', '-loglevel', 'error', '-re'];
+  const seekStr = String(Math.max(0, Math.floor(seekOffsetSec)));
+
+  if (sourceUrls.length >= 2) {
+    // Separate video + audio URLs from yt-dlp
+    args.push(
+      '-reconnect',
+      '1',
+      '-reconnect_streamed',
+      '1',
+      '-reconnect_delay_max',
+      '5',
+      '-ss',
+      seekStr,
+      '-i',
+      sourceUrls[0],
+      '-reconnect',
+      '1',
+      '-reconnect_streamed',
+      '1',
+      '-reconnect_delay_max',
+      '5',
+      '-ss',
+      seekStr,
+      '-i',
+      sourceUrls[1],
+      '-map',
+      '0:v:0',
+      '-map',
+      '1:a:0',
+    );
+  } else {
+    args.push(
+      '-reconnect',
+      '1',
+      '-reconnect_streamed',
+      '1',
+      '-reconnect_delay_max',
+      '5',
+      '-ss',
+      seekStr,
+      '-i',
+      sourceUrls[0],
+    );
+  }
+
+  if (remainingSec > 0) {
+    args.push('-t', String(Math.ceil(remainingSec + 2)));
+  }
+
+  args.push(...commonOut);
+  return args;
+}
+
+class ChannelStreamSession {
+  readonly channelId: number;
+  private readonly db: DB;
+  private readonly resolveYoutubeUrl: (videoId: string) => Promise<ResolvedStreamSource>;
+  private readonly gracePeriodMs: number;
+  private readonly logger: NonNullable<StreamerDeps['logger']>;
+  private readonly onEmpty: (channelId: number) => void;
+
+  private viewers = new Set<ServerResponse>();
+  private ffmpeg: ChildProcess | null = null;
+  private graceTimer: NodeJS.Timeout | null = null;
+  private stopped = false;
+  private starting = false;
+
+  constructor(
+    channelId: number,
+    db: DB,
+    deps: StreamerDeps,
+    onEmpty: (channelId: number) => void,
+  ) {
+    this.channelId = channelId;
+    this.db = db;
+    this.resolveYoutubeUrl = deps.resolveYoutubeUrl ?? defaultResolveYoutubeUrl;
+    this.gracePeriodMs = deps.gracePeriodMs ?? 5000;
+    this.logger = deps.logger ?? {
+      info: (m) => console.log(`[streamer] ${m}`),
+      warn: (m) => console.warn(`[streamer] ${m}`),
+      error: (m) => console.error(`[streamer] ${m}`),
+    };
+    this.onEmpty = onEmpty;
+  }
+
+  get viewerCount(): number {
+    return this.viewers.size;
+  }
+
+  addViewer(res: ServerResponse): void {
+    if (this.graceTimer) {
+      clearTimeout(this.graceTimer);
+      this.graceTimer = null;
+    }
+
+    this.viewers.add(res);
+    this.logger.info(`Channel ${this.channelId}: viewer connected (active=${this.viewers.size})`);
+
+    const cleanup = () => {
+      if (!this.viewers.has(res)) return;
+      this.viewers.delete(res);
+      this.logger.info(`Channel ${this.channelId}: viewer disconnected (active=${this.viewers.size})`);
+      if (this.viewers.size === 0 && !this.stopped) {
+        this.graceTimer = setTimeout(() => {
+          if (this.viewers.size === 0) {
+            this.stop();
+            this.onEmpty(this.channelId);
+          }
+        }, this.gracePeriodMs);
+      }
+    };
+
+    res.on('close', cleanup);
+    res.on('error', cleanup);
+
+    if (!this.ffmpeg && !this.starting && !this.stopped) {
+      void this.playNextSegment();
+    }
+  }
+
+  private async playNextSegment(): Promise<void> {
+    if (this.stopped || this.viewers.size === 0) return;
+    this.starting = true;
+
+    try {
+      const now = new Date();
+      const slot = getCurrentSlot(this.db, this.channelId, now);
+
+      let seekOffsetSec = 0;
+      let remainingSec = 60;
+      let sourceUrls: string[] = [];
+
+      if (slot) {
+        const startMs = new Date(slot.start_time).getTime();
+        const endMs = new Date(slot.end_time).getTime();
+        seekOffsetSec = Math.max(0, Math.floor((now.getTime() - startMs) / 1000));
+        remainingSec = Math.max(5, Math.ceil((endMs - now.getTime()) / 1000));
+
+        if (slot.item_type === 'youtube') {
+          try {
+            const resolved = await this.resolveYoutubeUrl(slot.external_id);
+            sourceUrls = resolved.urls;
+            this.db
+              .prepare('UPDATE videos SET last_aired_at = CURRENT_TIMESTAMP WHERE yt_video_id = ?')
+              .run(slot.external_id);
+          } catch (err) {
+            this.logger.warn(
+              `Channel ${this.channelId}: failed to resolve YouTube ${slot.external_id}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+            remainingSec = 15;
+          }
+        } else if (slot.item_type === 'jellyfin_movie') {
+          const jfUrl = buildJellyfinStreamUrl(this.db, slot.external_id);
+          if (jfUrl) {
+            sourceUrls = [jfUrl];
+          } else {
+            this.logger.warn(`Channel ${this.channelId}: Jellyfin URL/API key missing for ${slot.external_id}`);
+            remainingSec = 15;
+          }
+        }
+      }
+
+      if (this.stopped || this.viewers.size === 0) {
+        this.starting = false;
+        return;
+      }
+
+      const args = buildFfmpegArgs({ slot, seekOffsetSec, remainingSec, sourceUrls });
+      this.logger.info(
+        `Channel ${this.channelId}: starting segment "${slot?.title ?? 'Standby Slate'}" seek=${seekOffsetSec}s rem=${remainingSec}s`,
+      );
+
+      const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      this.ffmpeg = child;
+      this.starting = false;
+
+      child.stdout.on('data', (chunk: Buffer) => {
+        for (const viewer of this.viewers) {
+          if (!viewer.writableEnded && !viewer.destroyed) {
+            viewer.write(chunk);
+          }
+        }
+      });
+
+      child.stderr.on('data', (data: Buffer) => {
+        const msg = data.toString().trim();
+        if (msg) this.logger.warn(`ffmpeg[ch${this.channelId}]: ${msg.slice(0, 300)}`);
+      });
+
+      child.on('exit', (code, signal) => {
+        if (this.ffmpeg === child) {
+          this.ffmpeg = null;
+        }
+        if (!this.stopped && this.viewers.size > 0) {
+          const delay = code === 0 ? 150 : 2000;
+          this.logger.info(
+            `Channel ${this.channelId}: segment ended (code=${code}, signal=${signal}); advancing in ${delay}ms`,
+          );
+          setTimeout(() => {
+            if (!this.stopped && this.viewers.size > 0 && !this.ffmpeg && !this.starting) {
+              void this.playNextSegment();
+            }
+          }, delay);
+        }
+      });
+
+      child.on('error', (err) => {
+        this.logger.error(`Channel ${this.channelId}: ffmpeg spawn error: ${err.message}`);
+        if (this.ffmpeg === child) this.ffmpeg = null;
+      });
+    } catch (err) {
+      this.starting = false;
+      this.logger.error(
+        `Channel ${this.channelId}: segment error: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.graceTimer) {
+      clearTimeout(this.graceTimer);
+      this.graceTimer = null;
+    }
+    if (this.ffmpeg) {
+      try {
+        this.ffmpeg.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      this.ffmpeg = null;
+    }
+    for (const viewer of this.viewers) {
+      if (!viewer.writableEnded) {
+        try {
+          viewer.end();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.viewers.clear();
+  }
+}
+
+export class StreamManager {
+  private sessions = new Map<number, ChannelStreamSession>();
+
+  constructor(
+    private readonly db: DB,
+    private readonly deps: StreamerDeps = {},
+  ) {}
+
+  attachViewer(channelId: number, res: ServerResponse): void {
+    let session = this.sessions.get(channelId);
+    if (!session) {
+      session = new ChannelStreamSession(channelId, this.db, this.deps, (id) => {
+        this.sessions.delete(id);
+      });
+      this.sessions.set(channelId, session);
+    }
+    session.addViewer(res);
+  }
+
+  getViewerCount(channelId: number): number {
+    return this.sessions.get(channelId)?.viewerCount ?? 0;
+  }
+
+  getTotalViewers(): number {
+    let total = 0;
+    for (const s of this.sessions.values()) {
+      total += s.viewerCount;
+    }
+    return total;
+  }
+
+  stopAll(): void {
+    for (const session of this.sessions.values()) {
+      session.stop();
+    }
+    this.sessions.clear();
+  }
+}

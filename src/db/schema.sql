@@ -1,0 +1,102 @@
+PRAGMA foreign_keys = ON;
+
+-- Global app settings (maintenance window, Jellyfin API key, global vote bouncer defaults)
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Seed sensible v1 defaults
+INSERT OR IGNORE INTO settings (key, value) VALUES
+    ('maintenance_enabled', 'true'),
+    ('maintenance_start', '04:00'),
+    ('maintenance_end', '05:00'),
+    ('vote_bouncer_min_ratio', '0.75'),
+    ('vote_bouncer_action', 'graveyard'), -- 'block' | 'graveyard' | 'allow'
+    ('graveyard_start_hour', '01:00'),
+    ('jellyfin_url', ''),
+    ('jellyfin_api_key', '');
+
+-- Imported YouTube subscriptions (polled via free RSS feeds)
+CREATE TABLE IF NOT EXISTS youtube_sources (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    yt_channel_id TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    rss_url TEXT NOT NULL,
+    last_polled_at DATETIME,
+    enabled INTEGER DEFAULT 1
+);
+
+-- User-defined linear TV channels (e.g., 8-15 themed networks)
+CREATE TABLE IF NOT EXISTS tv_channels (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_number INTEGER UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    logo_url TEXT,
+    post_prime_source TEXT DEFAULT 'off', -- 'off' | 'library_genre' | 'playlist' | 'yt_longform'
+    post_prime_config TEXT DEFAULT '{}',  -- JSON: e.g. {"library_id":"...", "genre":"Sci-Fi"} or {"playlist_id":"..."}
+    post_prime_start TEXT DEFAULT '22:30',
+    allow_movie_overrun INTEGER DEFAULT 1, -- 1 = always let movie finish
+    enabled INTEGER DEFAULT 1
+);
+
+-- Many-to-many mapping: assign YouTube subscriptions to one or more TV channels
+CREATE TABLE IF NOT EXISTS channel_source_map (
+    tv_channel_id INTEGER NOT NULL,
+    youtube_source_id INTEGER NOT NULL,
+    PRIMARY KEY (tv_channel_id, youtube_source_id),
+    FOREIGN KEY (tv_channel_id) REFERENCES tv_channels(id) ON DELETE CASCADE,
+    FOREIGN KEY (youtube_source_id) REFERENCES youtube_sources(id) ON DELETE CASCADE
+);
+
+-- Per-channel dayparting rules (Morning, Afternoon, Prime Time, etc.)
+CREATE TABLE IF NOT EXISTS dayparts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tv_channel_id INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    start_time TEXT NOT NULL, -- 'HH:MM'
+    end_time TEXT NOT NULL,   -- 'HH:MM'
+    min_duration_sec INTEGER DEFAULT 0,
+    max_duration_sec INTEGER DEFAULT 0, -- 0 = no limit
+    min_vote_ratio REAL DEFAULT 0.0,
+    FOREIGN KEY (tv_channel_id) REFERENCES tv_channels(id) ON DELETE CASCADE
+);
+
+-- Cached video metadata from RSS + Return YouTube Dislike (RYD) scoring
+CREATE TABLE IF NOT EXISTS videos (
+    yt_video_id TEXT PRIMARY KEY,
+    youtube_source_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    thumbnail_url TEXT,
+    duration_sec INTEGER NOT NULL,
+    published_at DATETIME NOT NULL,
+    ryd_ratio REAL,            -- Crowdsourced like/dislike ratio (nullable)
+    like_view_ratio REAL,      -- Fallback signal if RYD is missing
+    bouncer_status TEXT DEFAULT 'ok', -- 'ok' | 'graveyard' | 'blocked'
+    last_aired_at DATETIME,
+    FOREIGN KEY (youtube_source_id) REFERENCES youtube_sources(id) ON DELETE CASCADE
+);
+
+-- Generated 24-hour EPG schedule (source of truth for XMLTV + lazy-tuning seek_offset)
+CREATE TABLE IF NOT EXISTS schedule_slots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tv_channel_id INTEGER NOT NULL,
+    item_type TEXT NOT NULL,   -- 'youtube' | 'jellyfin_movie' | 'maintenance'
+    external_id TEXT NOT NULL, -- yt_video_id or Jellyfin Item ID
+    title TEXT NOT NULL,
+    description TEXT,
+    thumbnail_url TEXT,
+    start_time DATETIME NOT NULL,
+    end_time DATETIME NOT NULL,
+    duration_sec INTEGER NOT NULL,
+    FOREIGN KEY (tv_channel_id) REFERENCES tv_channels(id) ON DELETE CASCADE
+);
+
+-- Critical index for instant "what is airing right now?" lookups on tune-in
+CREATE INDEX IF NOT EXISTS idx_schedule_channel_time
+    ON schedule_slots (tv_channel_id, start_time, end_time);
+
+CREATE INDEX IF NOT EXISTS idx_videos_source_status
+    ON videos (youtube_source_id, bouncer_status, published_at DESC);

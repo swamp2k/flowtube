@@ -1,0 +1,117 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Fastify, { type FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import multipart from '@fastify/multipart';
+import fastifyStatic from '@fastify/static';
+import { loadConfig, type AppConfig } from './config.js';
+import { openDatabase, type DB } from './db/index.js';
+import { StreamManager, type StreamerDeps } from './services/streamer.js';
+import { registerTunerRoutes } from './routes/tuner.js';
+import { registerApiRoutes } from './routes/api.js';
+import { pollAllSources } from './services/youtube.js';
+import { rebuildAllSchedules } from './services/scheduler.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export interface BuiltServer {
+  app: FastifyInstance;
+  db: DB;
+  streamer: StreamManager;
+  config: AppConfig;
+}
+
+export async function buildServer(options?: {
+  config?: Partial<AppConfig>;
+  streamerDeps?: StreamerDeps;
+  logger?: boolean;
+}): Promise<BuiltServer> {
+  const config: AppConfig = { ...loadConfig(), ...(options?.config ?? {}) };
+  const db = openDatabase(config.dbPath);
+  const streamer = new StreamManager(db, options?.streamerDeps);
+
+  const app = Fastify({ logger: options?.logger ?? true });
+
+  await app.register(cors, { origin: true });
+  await app.register(multipart);
+
+  registerTunerRoutes(app, db, config, streamer);
+  registerApiRoutes(app, db, streamer);
+
+  // Serve built React Web UI if present
+  const webDist = path.resolve(__dirname, '../web/dist');
+  if (fs.existsSync(webDist)) {
+    await app.register(fastifyStatic, {
+      root: webDist,
+      prefix: '/',
+      wildcard: false,
+    });
+
+    app.setNotFoundHandler((req, reply) => {
+      if (
+        req.url.startsWith('/api/') ||
+        req.url.startsWith('/stream/') ||
+        req.url === '/playlist.m3u' ||
+        req.url === '/epg.xml'
+      ) {
+        return reply.code(404).send({ error: 'Not found' });
+      }
+      return reply.sendFile('index.html');
+    });
+  }
+
+  return { app, db, streamer, config };
+}
+
+async function main(): Promise<void> {
+  const { app, db, streamer, config } = await buildServer();
+
+  // Ensure initial EPG schedule exists if channels & videos are already present
+  const existingSlots = (
+    db.prepare('SELECT COUNT(*) as c FROM schedule_slots').get() as { c: number }
+  ).c;
+  if (existingSlots === 0) {
+    await rebuildAllSchedules(db, { horizonHours: config.scheduleHorizonHours });
+  }
+
+  // Periodic RSS polling & rolling EPG refresh
+  const pollMs = Math.max(10, config.pollIntervalMinutes) * 60 * 1000;
+  const pollTimer = setInterval(async () => {
+    try {
+      const pollRes = await pollAllSources(db);
+      app.log.info({ pollRes }, 'Scheduled RSS poll complete');
+      await rebuildAllSchedules(db, {
+        preserveCurrentSlot: true,
+        horizonHours: config.scheduleHorizonHours,
+      });
+    } catch (err) {
+      app.log.error(err, 'Scheduled RSS poll failed');
+    }
+  }, pollMs);
+
+  const shutdown = async () => {
+    clearInterval(pollTimer);
+    streamer.stopAll();
+    await app.close();
+    db.close();
+    process.exit(0);
+  };
+
+  process.on('SIGINT', () => void shutdown());
+  process.on('SIGTERM', () => void shutdown());
+
+  await app.listen({ host: config.host, port: config.port });
+  app.log.info(`FlowTube listening on http://${config.host}:${config.port}`);
+}
+
+const isDirectRun =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

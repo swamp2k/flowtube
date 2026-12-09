@@ -1,0 +1,82 @@
+export type VoteBouncerAction = 'block' | 'graveyard' | 'allow';
+export type PostPrimeSource = 'off' | 'library_genre' | 'playlist' | 'yt_longform';
+
+export interface AppSettings {
+  maintenance_enabled: boolean;
+  maintenance_start: string;
+  maintenance_end: string;
+  vote_bouncer_min_ratio: number;
+  vote_bouncer_action: VoteBouncerAction;
+  graveyard_start_hour: string;
+  jellyfin_url: string;
+  jellyfin_api_key: string;
+}
+
+export interface YoutubeSource {
+  id: number;
+  yt_channel_id: string;
+  name: string;
+  rss_url: string;
+  last_polled_at: string | null;
+  enabled: number;
+  video_count?: number;
+  blocked_count?: number;
+  graveyard_count?: number;
+}
+
+export interface Daypart {
+  id: number;
+  tv_channel_id: number;
+  name: string;
+  start_time: string;
+  end_time: string;
+  min_duration_sec: number;
+  max_duration_sec: number;
+  min_vote_ratio: number;
+}
+
+export interface TvChannel {
+  id: number;
+  channel_number: number;
+  name: string;
+  logo_url: string | null;
+  post_prime_source: PostPrimeSource;
+  post_prime_config: string;
+  post_prime_start: string;
+  allow_movie_overrun: number;
+  enabled: number;
+  sourceIds: number[];
+  dayparts: Daypart[];
+}
+
+export interface ScheduleSlot {
+  id: number;
+  tv_channel_id: number;
+  item_type: 'youtube' | 'jellyfin_movie' | 'maintenance';
+  external_id: string;
+  title: string;
+  description: string | null;
+  thumbnail_url: string | null;
+  start_time: string;
+  end_time: string;
+  duration_sec: number;
+}
+
+export interface StatusResponse {
+  now: string;
+  stats: {
+    totalChannels: number;
+    totalSources: number;
+    totalVideos: number;
+    graveyardVideos: number;
+    blockedVideos: number;
+    activeViewers: number;
+  };
+  channels: Array<{
+    channel: TvChannel;
+    viewers: number;
+    sourceCount: number;
+    currentSlot: ScheduleSlot | null;
+    nextSlot: ScheduleSlot | null;
+  }>;
+}

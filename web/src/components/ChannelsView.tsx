@@ -1,0 +1,592 @@
+import { useEffect, useState } from 'react';
+import { Plus, Trash2, Save, Clock, Film } from 'lucide-react';
+import { api } from '../api';
+import type { PostPrimeSource, TvChannel, YoutubeSource } from '../types';
+
+export function ChannelsView() {
+  const [channels, setChannels] = useState<TvChannel[]>([]);
+  const [sources, setSources] = useState<YoutubeSource[]>([]);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // New channel form
+  const [newNumber, setNewNumber] = useState('101');
+  const [newName, setNewName] = useState('');
+
+  // Daypart add form
+  const [dpName, setDpName] = useState('Morning');
+  const [dpStart, setDpStart] = useState('06:00');
+  const [dpEnd, setDpEnd] = useState('12:00');
+  const [dpMinMin, setDpMinMin] = useState('0');
+  const [dpMaxMin, setDpMaxMin] = useState('15');
+  const [dpMinRatio, setDpMinRatio] = useState('0');
+
+  // Jellyfin pickers
+  const [jfLibs, setJfLibs] = useState<Array<{ id: string; name: string }>>([]);
+  const [jfGenres, setJfGenres] = useState<string[]>([]);
+  const [jfPlaylists, setJfPlaylists] = useState<Array<{ id: string; name: string }>>([]);
+
+  const load = async () => {
+    const [chList, srcList] = await Promise.all([api.getChannels(), api.getSources()]);
+    setChannels(chList);
+    setSources(srcList);
+    if (chList.length > 0 && (selectedId === null || !chList.some((c) => c.id === selectedId))) {
+      setSelectedId(chList[0].id);
+    }
+    if (chList.length > 0) {
+      const maxNum = Math.max(...chList.map((c) => c.channel_number));
+      setNewNumber(String(maxNum + 1));
+    }
+  };
+
+  useEffect(() => {
+    void load();
+    void Promise.all([
+      api.getJellyfinLibraries().then(setJfLibs).catch(() => {}),
+      api.getJellyfinGenres().then(setJfGenres).catch(() => {}),
+      api.getJellyfinPlaylists().then(setJfPlaylists).catch(() => {}),
+    ]);
+  }, []);
+
+  const selected = channels.find((c) => c.id === selectedId) ?? null;
+
+  const handleCreate = async () => {
+    if (!newName.trim()) return;
+    setNotice(null);
+    try {
+      const created = await api.createChannel({
+        channel_number: Number(newNumber),
+        name: newName.trim(),
+      });
+      setNewName('');
+      await load();
+      setSelectedId(created.id);
+      setNotice(`Created channel ${created.channel_number} — ${created.name}.`);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to create channel');
+    }
+  };
+
+  const handleSaveChannel = async (ch: TvChannel, patch: Record<string, unknown>) => {
+    setNotice(null);
+    try {
+      await api.updateChannel(ch.id, patch);
+      await load();
+      setNotice(`Saved "${ch.name}". Click "Rebuild EPG" in Status to apply to the guide.`);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Save failed');
+    }
+  };
+
+  const handleDeleteChannel = async (id: number) => {
+    await api.deleteChannel(id);
+    setSelectedId(null);
+    await load();
+  };
+
+  const handleAddDaypart = async () => {
+    if (!selected || !dpName.trim()) return;
+    await api.addDaypart(selected.id, {
+      name: dpName.trim(),
+      start_time: dpStart,
+      end_time: dpEnd,
+      min_duration_sec: Number(dpMinMin || 0) * 60,
+      max_duration_sec: Number(dpMaxMin || 0) * 60,
+      min_vote_ratio: Number(dpMinRatio || 0),
+    });
+    await load();
+  };
+
+  const handleDeleteDaypart = async (dpId: number) => {
+    await api.deleteDaypart(dpId);
+    await load();
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-xl font-semibold text-slate-100">TV Channels & Dayparts</h2>
+        <p className="text-sm text-slate-400">
+          Create themed networks, assign YouTube subscriptions, configure daypart duration rules, and set post-prime-time movies.
+        </p>
+      </div>
+
+      {notice && (
+        <div className="rounded-lg border border-sky-800/60 bg-sky-950/40 px-4 py-2.5 text-sm text-sky-200">
+          {notice}
+        </div>
+      )}
+
+      {/* Create new channel bar */}
+      <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+        <div>
+          <label className="block text-xs text-slate-400">Ch #</label>
+          <input
+            type="number"
+            value={newNumber}
+            onChange={(e) => setNewNumber(e.target.value)}
+            className="mt-1 w-24 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+          />
+        </div>
+        <div className="flex-1 min-w-[200px]">
+          <label className="block text-xs text-slate-400">Channel Name</label>
+          <input
+            type="text"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            placeholder="e.g. Tech & Reviews, Hobbies, Late Night Sci-Fi"
+            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+          />
+        </div>
+        <button
+          onClick={handleCreate}
+          disabled={!newName.trim()}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+        >
+          <Plus className="h-4 w-4" />
+          Add Channel
+        </button>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-12">
+        {/* Channel list sidebar */}
+        <div className="space-y-2 lg:col-span-4">
+          {channels.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
+              No channels created yet.
+            </div>
+          ) : (
+            channels.map((ch) => (
+              <button
+                key={ch.id}
+                onClick={() => setSelectedId(ch.id)}
+                className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-3 text-left transition ${
+                  selectedId === ch.id
+                    ? 'border-sky-600 bg-sky-950/30 text-slate-100'
+                    : 'border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs font-semibold text-sky-400">
+                    {ch.channel_number}
+                  </span>
+                  <div className="truncate">
+                    <div className="truncate font-medium">{ch.name}</div>
+                    <div className="text-xs text-slate-400">
+                      {ch.sourceIds.length} source(s) · {ch.dayparts.length} daypart(s)
+                    </div>
+                  </div>
+                </div>
+                {!ch.enabled && <span className="text-xs text-slate-500">Disabled</span>}
+              </button>
+            ))
+          )}
+        </div>
+
+        {/* Selected channel editor */}
+        <div className="lg:col-span-8">
+          {selected ? (
+            <ChannelEditor
+              key={selected.id}
+              channel={selected}
+              sources={sources}
+              jfLibs={jfLibs}
+              jfGenres={jfGenres}
+              jfPlaylists={jfPlaylists}
+              onSave={(patch) => handleSaveChannel(selected, patch)}
+              onDelete={() => handleDeleteChannel(selected.id)}
+              dpState={{
+                dpName,
+                setDpName,
+                dpStart,
+                setDpStart,
+                dpEnd,
+                setDpEnd,
+                dpMinMin,
+                setDpMinMin,
+                dpMaxMin,
+                setDpMaxMin,
+                dpMinRatio,
+                setDpMinRatio,
+                onAdd: handleAddDaypart,
+                onDelete: handleDeleteDaypart,
+              }}
+            />
+          ) : (
+            <div className="rounded-xl border border-dashed border-slate-800 p-10 text-center text-sm text-slate-400">
+              Select a channel on the left to configure its subscriptions, dayparts, and post-prime-time programming.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ChannelEditor(props: {
+  channel: TvChannel;
+  sources: YoutubeSource[];
+  jfLibs: Array<{ id: string; name: string }>;
+  jfGenres: string[];
+  jfPlaylists: Array<{ id: string; name: string }>;
+  onSave: (patch: Record<string, unknown>) => Promise<void>;
+  onDelete: () => Promise<void>;
+  dpState: {
+    dpName: string;
+    setDpName: (v: string) => void;
+    dpStart: string;
+    setDpStart: (v: string) => void;
+    dpEnd: string;
+    setDpEnd: (v: string) => void;
+    dpMinMin: string;
+    setDpMinMin: (v: string) => void;
+    dpMaxMin: string;
+    setDpMaxMin: (v: string) => void;
+    dpMinRatio: string;
+    setDpMinRatio: (v: string) => void;
+    onAdd: () => Promise<void>;
+    onDelete: (id: number) => Promise<void>;
+  };
+}) {
+  const { channel, sources, jfLibs, jfGenres, jfPlaylists, onSave, onDelete, dpState } = props;
+  const parsedCfg = (() => {
+    try {
+      return JSON.parse(channel.post_prime_config || '{}') as Record<string, string>;
+    } catch {
+      return {};
+    }
+  })();
+
+  const [name, setName] = useState(channel.name);
+  const [channelNumber, setChannelNumber] = useState(String(channel.channel_number));
+  const [logoUrl, setLogoUrl] = useState(channel.logo_url ?? '');
+  const [enabled, setEnabled] = useState(Boolean(channel.enabled));
+  const [sourceIds, setSourceIds] = useState<number[]>(channel.sourceIds);
+  const [postPrimeSource, setPostPrimeSource] = useState<PostPrimeSource>(channel.post_prime_source);
+  const [postPrimeStart, setPostPrimeStart] = useState(channel.post_prime_start || '22:30');
+  const [allowOverrun, setAllowOverrun] = useState(Boolean(channel.allow_movie_overrun));
+  const [libraryId, setLibraryId] = useState(parsedCfg.library_id ?? '');
+  const [genre, setGenre] = useState(parsedCfg.genre ?? '');
+  const [playlistId, setPlaylistId] = useState(parsedCfg.playlist_id ?? '');
+
+  const toggleSource = (id: number) => {
+    setSourceIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const save = () => {
+    const post_prime_config =
+      postPrimeSource === 'library_genre'
+        ? { library_id: libraryId, genre }
+        : postPrimeSource === 'playlist'
+          ? { playlist_id: playlistId }
+          : {};
+    void onSave({
+      name,
+      channel_number: Number(channelNumber),
+      logo_url: logoUrl || null,
+      enabled,
+      sourceIds,
+      post_prime_source: postPrimeSource,
+      post_prime_start: postPrimeStart,
+      post_prime_config,
+      allow_movie_overrun: allowOverrun,
+    });
+  };
+
+  return (
+    <div className="space-y-5 rounded-xl border border-slate-800 bg-slate-900/70 p-5">
+      {/* Basics */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            type="number"
+            value={channelNumber}
+            onChange={(e) => setChannelNumber(e.target.value)}
+            className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-sm text-sky-400"
+          />
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm font-medium text-slate-100"
+          />
+          <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+            <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+            Enabled
+          </label>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={save}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-sky-500"
+          >
+            <Save className="h-4 w-4" />
+            Save
+          </button>
+          <button
+            onClick={() => void onDelete()}
+            className="rounded-lg border border-rose-900/70 px-2.5 py-1.5 text-rose-400 hover:bg-rose-950/60"
+            title="Delete channel"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+
+      <div>
+        <label className="block text-xs text-slate-400">Channel Logo URL (optional)</label>
+        <input
+          type="text"
+          value={logoUrl}
+          onChange={(e) => setLogoUrl(e.target.value)}
+          placeholder="https://..."
+          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200"
+        />
+      </div>
+
+      {/* Assigned Subscriptions */}
+      <div className="space-y-2">
+        <div className="text-xs font-medium uppercase tracking-wide text-slate-400">
+          Assigned YouTube Subscriptions ({sourceIds.length})
+        </div>
+        {sources.length === 0 ? (
+          <div className="text-xs text-slate-500">Import YouTube subscriptions first.</div>
+        ) : (
+          <div className="grid max-h-48 gap-1.5 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 sm:grid-cols-2">
+            {sources.map((s) => (
+              <label
+                key={s.id}
+                className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-xs text-slate-200 hover:bg-slate-900"
+              >
+                <input
+                  type="checkbox"
+                  checked={sourceIds.includes(s.id)}
+                  onChange={() => toggleSource(s.id)}
+                />
+                <span className="truncate">{s.name}</span>
+              </label>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Post-Prime-Time Picker */}
+      <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
+        <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-300">
+          <Film className="h-4 w-4 text-sky-400" />
+          Post-Prime-Time Programming
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs text-slate-400">Source</label>
+            <select
+              value={postPrimeSource}
+              onChange={(e) => setPostPrimeSource(e.target.value as PostPrimeSource)}
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+            >
+              <option value="off">Off (normal YouTube rotation)</option>
+              <option value="library_genre">Jellyfin — Library + Genre</option>
+              <option value="playlist">Jellyfin — Playlist</option>
+              <option value="yt_longform">YouTube Long-Form / Films</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">Starts At</label>
+            <input
+              type="time"
+              value={postPrimeStart}
+              onChange={(e) => setPostPrimeStart(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+            />
+          </div>
+        </div>
+
+        {postPrimeSource === 'library_genre' && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="block text-xs text-slate-400">Jellyfin Library</label>
+              {jfLibs.length > 0 ? (
+                <select
+                  value={libraryId}
+                  onChange={(e) => setLibraryId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+                >
+                  <option value="">Any library</option>
+                  {jfLibs.map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={libraryId}
+                  onChange={(e) => setLibraryId(e.target.value)}
+                  placeholder="Library ID (configure Jellyfin in Settings)"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
+                />
+              )}
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">Genre</label>
+              {jfGenres.length > 0 ? (
+                <select
+                  value={genre}
+                  onChange={(e) => setGenre(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+                >
+                  <option value="">Any genre</option>
+                  {jfGenres.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={genre}
+                  onChange={(e) => setGenre(e.target.value)}
+                  placeholder="e.g. Sci-Fi, Documentary"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
+                />
+              )}
+            </div>
+          </div>
+        )}
+
+        {postPrimeSource === 'playlist' && (
+          <div>
+            <label className="block text-xs text-slate-400">Jellyfin Playlist</label>
+            {jfPlaylists.length > 0 ? (
+              <select
+                value={playlistId}
+                onChange={(e) => setPlaylistId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+              >
+                <option value="">Select playlist…</option>
+                {jfPlaylists.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                value={playlistId}
+                onChange={(e) => setPlaylistId(e.target.value)}
+                placeholder="Playlist ID (configure Jellyfin in Settings)"
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
+              />
+            )}
+          </div>
+        )}
+
+        <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            checked={allowOverrun}
+            onChange={(e) => setAllowOverrun(e.target.checked)}
+          />
+          Always let movies finish (never hard-cut mid-movie; overruns absorbed by maintenance window)
+        </label>
+      </div>
+
+      {/* Dayparts */}
+      <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
+        <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-300">
+          <Clock className="h-4 w-4 text-sky-400" />
+          Dayparting Rules
+        </div>
+
+        {channel.dayparts.length > 0 && (
+          <div className="space-y-1.5">
+            {channel.dayparts.map((dp) => (
+              <div
+                key={dp.id}
+                className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs"
+              >
+                <div>
+                  <span className="font-medium text-slate-100">{dp.name}</span>{' '}
+                  <span className="font-mono text-sky-400">
+                    {dp.start_time}–{dp.end_time}
+                  </span>{' '}
+                  <span className="text-slate-400">
+                    · {Math.round(dp.min_duration_sec / 60)}m to{' '}
+                    {dp.max_duration_sec > 0 ? `${Math.round(dp.max_duration_sec / 60)}m` : '∞'}
+                    {dp.min_vote_ratio > 0 ? ` · min ratio ${Math.round(dp.min_vote_ratio * 100)}%` : ''}
+                  </span>
+                </div>
+                <button
+                  onClick={() => void dpState.onDelete(dp.id)}
+                  className="text-rose-400 hover:text-rose-300"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="grid gap-2 sm:grid-cols-6 items-end pt-2">
+          <div className="sm:col-span-2">
+            <label className="block text-[11px] text-slate-400">Block Name</label>
+            <input
+              type="text"
+              value={dpState.dpName}
+              onChange={(e) => dpState.setDpName(e.target.value)}
+              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-400">Start</label>
+            <input
+              type="time"
+              value={dpState.dpStart}
+              onChange={(e) => dpState.setDpStart(e.target.value)}
+              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-400">End</label>
+            <input
+              type="time"
+              value={dpState.dpEnd}
+              onChange={(e) => dpState.setDpEnd(e.target.value)}
+              className="mt-0.5 w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-400">Min / Max (m)</label>
+            <div className="mt-0.5 flex gap-1">
+              <input
+                type="number"
+                min={0}
+                value={dpState.dpMinMin}
+                onChange={(e) => dpState.setDpMinMin(e.target.value)}
+                className="w-1/2 rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-slate-100"
+              />
+              <input
+                type="number"
+                min={0}
+                value={dpState.dpMaxMin}
+                onChange={(e) => dpState.setDpMaxMin(e.target.value)}
+                className="w-1/2 rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-xs text-slate-100"
+              />
+            </div>
+          </div>
+          <div>
+            <button
+              onClick={() => void dpState.onAdd()}
+              className="w-full rounded bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            >
+              + Add
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

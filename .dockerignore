@@ -1,0 +1,10 @@
+node_modules
+web/node_modules
+dist
+web/dist
+.git
+*.db
+*.db-wal
+*.db-shm
+tests
+coverage

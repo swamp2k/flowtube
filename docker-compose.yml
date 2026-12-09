@@ -1,0 +1,20 @@
+services:
+  flowtube:
+    build: .
+    container_name: flowtube
+    restart: unless-stopped
+    ports:
+      - "8484:8484"
+    environment:
+      - TZ=Europe/Copenhagen
+      - PUID=99
+      - PGID=100
+      - DB_PATH=/data/flowtube.db
+      - CACHE_DIR=/tmp/flowtube-cache
+    volumes:
+      - /mnt/user/appdata/flowtube:/data
+    tmpfs:
+      - /tmp/flowtube-cache:size=2G
+    # Optional: Uncomment if you later want hardware transcoding via Intel QuickSync or NVIDIA
+    # devices:
+    #   - /dev/dri:/dev/dri
