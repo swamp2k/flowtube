@@ -316,31 +316,68 @@ export async function applyDirectorDraft(
   const finalChannels = sanitizeChannels(editedChannels ?? stored.channels, validIds);
 
   const tx = db.transaction(() => {
-    // Replace live lineup transactionally
-    db.prepare('DELETE FROM tv_channels').run();
+    const existingRows = db
+      .prepare('SELECT id, channel_number FROM tv_channels')
+      .all() as Array<{ id: number; channel_number: number }>;
+    const existingByNumber = new Map(existingRows.map((r) => [r.channel_number, r.id]));
+    const retainedNumbers = new Set(finalChannels.map((c) => c.channel_number));
 
+    const updateCh = db.prepare(
+      `UPDATE tv_channels
+       SET name = ?, rewrite_titles = ?, loop_pool = ?, repeat_cooldown_hours = ?,
+           broadcast_start_hour = ?, broadcast_end_hour = ?, enabled = 1
+       WHERE id = ?`,
+    );
     const insertCh = db.prepare(
       `INSERT INTO tv_channels
         (channel_number, name, rewrite_titles, loop_pool, repeat_cooldown_hours, broadcast_start_hour, broadcast_end_hour, enabled)
        VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
     );
+    const clearMap = db.prepare('DELETE FROM channel_source_map WHERE tv_channel_id = ?');
     const insertMap = db.prepare(
       'INSERT OR IGNORE INTO channel_source_map (tv_channel_id, youtube_source_id) VALUES (?, ?)',
     );
 
+    // Upsert in place by channel_number so retained channels keep their id, dayparts,
+    // post-prime-time settings, and tune_events history intact.
     for (const ch of finalChannels) {
-      const chInfo = insertCh.run(
-        ch.channel_number,
-        ch.name,
-        ch.rewrite_titles ? 1 : 0,
-        ch.loop_pool ? 1 : 0,
-        ch.repeat_cooldown_hours,
-        ch.broadcast_start_hour,
-        ch.broadcast_end_hour,
-      );
-      const tvChannelId = Number(chInfo.lastInsertRowid);
+      let tvChannelId: number;
+      const existingId = existingByNumber.get(ch.channel_number);
+      if (existingId !== undefined) {
+        updateCh.run(
+          ch.name,
+          ch.rewrite_titles ? 1 : 0,
+          ch.loop_pool ? 1 : 0,
+          ch.repeat_cooldown_hours,
+          ch.broadcast_start_hour,
+          ch.broadcast_end_hour,
+          existingId,
+        );
+        tvChannelId = existingId;
+      } else {
+        const chInfo = insertCh.run(
+          ch.channel_number,
+          ch.name,
+          ch.rewrite_titles ? 1 : 0,
+          ch.loop_pool ? 1 : 0,
+          ch.repeat_cooldown_hours,
+          ch.broadcast_start_hour,
+          ch.broadcast_end_hour,
+        );
+        tvChannelId = Number(chInfo.lastInsertRowid);
+      }
+
+      clearMap.run(tvChannelId);
       for (const sid of ch.source_ids) {
         insertMap.run(tvChannelId, sid);
+      }
+    }
+
+    // Remove only channels whose channel_number is no longer in the approved lineup
+    const deleteCh = db.prepare('DELETE FROM tv_channels WHERE id = ?');
+    for (const existing of existingRows) {
+      if (!retainedNumbers.has(existing.channel_number)) {
+        deleteCh.run(existing.id);
       }
     }
 

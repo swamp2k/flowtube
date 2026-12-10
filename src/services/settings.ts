@@ -118,10 +118,23 @@ export function getSettings(db: DB): AppSettings {
 }
 
 export function updateSettings(db: DB, patch: Partial<AppSettings>): AppSettings {
+  const before = getSettings(db);
   const upsert = db.prepare(
     `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
   );
+
+  const effectivePatch: Partial<AppSettings> = { ...patch };
+  // When enabling 14-day Director reviews for the first time, seed director_last_review_at
+  // so the hourly scheduler doesn't immediately fire an empty 0-minute memo.
+  if (
+    effectivePatch.director_review_enabled === true &&
+    !before.director_review_enabled &&
+    !before.director_last_review_at &&
+    effectivePatch.director_last_review_at === undefined
+  ) {
+    effectivePatch.director_last_review_at = new Date().toISOString();
+  }
 
   const tx = db.transaction((p: Partial<AppSettings>) => {
     for (const [k, v] of Object.entries(p)) {
@@ -137,6 +150,6 @@ export function updateSettings(db: DB, patch: Partial<AppSettings>): AppSettings
       upsert.run(k, normalized);
     }
   });
-  tx(patch);
+  tx(effectivePatch);
   return getSettings(db);
 }

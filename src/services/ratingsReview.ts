@@ -16,6 +16,11 @@ export interface ChannelRatingsStat {
   channel_id: number;
   channel_number: number;
   name: string;
+  rewrite_titles: boolean;
+  loop_pool: boolean;
+  repeat_cooldown_hours: number;
+  broadcast_start_hour: string | null;
+  broadcast_end_hour: string | null;
   watch_seconds: number;
   watch_minutes: number;
   watch_sessions: number;
@@ -26,6 +31,23 @@ export interface ChannelRatingsStat {
   video_pool_count: number;
   upload_starved: boolean;
   source_ids: number[];
+}
+
+export interface SweepsAwards {
+  couch_potato?: {
+    label: 'Couch Potato' | 'Late-Night MVP';
+    channel_number: number;
+    name: string;
+    duration_minutes: number;
+    is_late_night: boolean;
+    started_at: string;
+  };
+  hot_potato?: {
+    channel_number: number;
+    name: string;
+    avg_skip_seconds: number;
+    skip_count: number;
+  };
 }
 
 export interface RatingsPeriodStats {
@@ -44,6 +66,7 @@ export interface RatingsPeriodStats {
     combined_uploads_per_month: number;
     video_pool_count: number;
   }>;
+  sweeps_awards: SweepsAwards;
 }
 
 export interface DiscordWebhookPayload {
@@ -81,9 +104,10 @@ const RATINGS_DIRECTOR_SYSTEM_PROMPT = `You are a sharp, witty 1990s cable telev
 
 Voice & Content Rules:
 - Write "ratings_memo" as a punchy 3–5 line memo in a lively 1990s cable-exec voice (smart, dry, entertaining, zero corporate fluff or buzzwords).
-- Call out real viewing numbers from the data: what's crushing it in watch time, which channels viewers keep flipping past (<15s skips), and which channels are starving for fresh uploads.
+- Call out real viewing numbers from the data: what's crushing it in watch time, which channels viewers keep flipping past (<15s skips), which channels are starving for fresh uploads, and riff briefly on any "sweeps_awards" (Couch Potato / Late-Night MVP or Remote-Control Hot Potato) when present.
 - If the lineup looks healthy and needs no edits, set "has_changes": false and "channels": [].
 - If you recommend concrete lineup or schedule tweaks (merging starving channels, adjusting repeat cooldowns/broadcast windows, toggling rewrite_titles, moving dormant subs to Channel 999, etc.), set "has_changes": true and return the complete proposed "channels" array using ONLY valid existing "source_id" values.
+- IMPORTANT: Preserve each existing channel's current "rewrite_titles", "loop_pool", "repeat_cooldown_hours", "broadcast_start_hour", and "broadcast_end_hour" from the stats payload unless you are intentionally changing that setting.
 - Remember the owner's standing rules:
   - Keep a dedicated Comedy channel (loop_pool: true, 48–72h cooldown) when comedy subs exist.
   - Never create an MTV2 / music-video-only channel.
@@ -188,6 +212,11 @@ export function aggregateRatingsStats(
       channel_id: ch.id,
       channel_number: ch.channel_number,
       name: ch.name,
+      rewrite_titles: Boolean(ch.rewrite_titles),
+      loop_pool: ch.loop_pool !== 0,
+      repeat_cooldown_hours: Number(ch.repeat_cooldown_hours ?? 24),
+      broadcast_start_hour: ch.broadcast_start_hour ?? null,
+      broadcast_end_hour: ch.broadcast_end_hour ?? null,
       watch_seconds: watchSec,
       watch_minutes: Math.round((watchSec / 60) * 10) / 10,
       watch_sessions: sessions,
@@ -222,6 +251,59 @@ export function aggregateRatingsStats(
       video_pool_count: c.video_pool_count,
     }));
 
+  // Deterministic Sweeps Week Awards computed directly from 14-day tune_events
+  const sweepsAwards: SweepsAwards = {};
+
+  const longestSession = db
+    .prepare(
+      `SELECT te.duration_sec, te.started_at, c.channel_number, c.name
+       FROM tune_events te
+       INNER JOIN tv_channels c ON c.id = te.tv_channel_id
+       WHERE c.enabled = 1 AND te.is_surf_flip = 0 AND te.started_at >= ?
+       ORDER BY te.duration_sec DESC, te.started_at DESC
+       LIMIT 1`,
+    )
+    .get(sinceIso) as
+    | { duration_sec: number; started_at: string; channel_number: number; name: string }
+    | undefined;
+
+  if (longestSession && longestSession.duration_sec > 0) {
+    const startHour = new Date(longestSession.started_at).getHours();
+    const isLateNight = startHour >= 22 || startHour < 4;
+    sweepsAwards.couch_potato = {
+      label: isLateNight ? 'Late-Night MVP' : 'Couch Potato',
+      channel_number: longestSession.channel_number,
+      name: longestSession.name,
+      duration_minutes: Math.round((longestSession.duration_sec / 60) * 10) / 10,
+      is_late_night: isLateNight,
+      started_at: longestSession.started_at,
+    };
+  }
+
+  const fastestSkipped = db
+    .prepare(
+      `SELECT c.channel_number, c.name, COUNT(*) AS skip_count, AVG(te.duration_sec) AS avg_skip_sec
+       FROM tune_events te
+       INNER JOIN tv_channels c ON c.id = te.tv_channel_id
+       WHERE c.enabled = 1 AND te.is_surf_flip = 1 AND te.started_at >= ?
+       GROUP BY te.tv_channel_id
+       HAVING COUNT(*) >= 2
+       ORDER BY avg_skip_sec ASC, skip_count DESC
+       LIMIT 1`,
+    )
+    .get(sinceIso) as
+    | { channel_number: number; name: string; skip_count: number; avg_skip_sec: number }
+    | undefined;
+
+  if (fastestSkipped) {
+    sweepsAwards.hot_potato = {
+      channel_number: fastestSkipped.channel_number,
+      name: fastestSkipped.name,
+      avg_skip_seconds: Math.round(fastestSkipped.avg_skip_sec * 10) / 10,
+      skip_count: Number(fastestSkipped.skip_count),
+    };
+  }
+
   return {
     period_days: days,
     since_iso: sinceIso,
@@ -233,6 +315,7 @@ export function aggregateRatingsStats(
     top_watched: topWatched,
     most_skipped: mostSkipped,
     starved_channels: starvedChannels,
+    sweeps_awards: sweepsAwards,
   };
 }
 
@@ -284,6 +367,29 @@ export function buildDiscordWebhookPayload(params: {
     ? `📋 **Pending Lineup Draft #${draft.id} ready for review** (live guide untouched until you approve):\n${reviewUrl}`
     : `📺 **Open FlowTube Director Review:**\n${reviewUrl}`;
 
+  const awardLines: string[] = [];
+  if (stats.sweeps_awards.couch_potato) {
+    const cp = stats.sweeps_awards.couch_potato;
+    awardLines.push(
+      `**${cp.label}:** Ch ${cp.channel_number} ${cp.name} (${cp.duration_minutes}m marathon${cp.is_late_night ? ', late-night' : ''})`,
+    );
+  }
+  if (stats.sweeps_awards.hot_potato) {
+    const hp = stats.sweeps_awards.hot_potato;
+    awardLines.push(
+      `**Remote-Control Hot Potato:** Ch ${hp.channel_number} ${hp.name} (${hp.avg_skip_seconds}s avg across ${hp.skip_count} flips)`,
+    );
+  }
+
+  const fields: Array<{ name: string; value: string; inline?: boolean }> = [
+    { name: 'Top Watched', value: topText, inline: true },
+    { name: 'Most Skipped (<15s)', value: skipText, inline: true },
+    { name: 'Upload Starvation', value: starvedText, inline: false },
+  ];
+  if (awardLines.length > 0) {
+    fields.push({ name: '🏆 Sweeps Week Awards', value: awardLines.join('\n'), inline: false });
+  }
+
   return {
     username: 'FlowTube TV Director',
     content: reviewUrl ? actionLine : '📺 **FlowTube 14-Day Ratings Memo**',
@@ -292,11 +398,7 @@ export function buildDiscordWebhookPayload(params: {
         title: `📺 14-Day Ratings Memo (${formatDurationMinutes(stats.total_watch_seconds)} watched)`,
         description: memo.slice(0, 2000),
         color: draft ? 0x0ea5e9 : 0x10b981,
-        fields: [
-          { name: 'Top Watched', value: topText, inline: true },
-          { name: 'Most Skipped (<15s)', value: skipText, inline: true },
-          { name: 'Upload Starvation', value: starvedText, inline: false },
-        ],
+        fields,
         footer: {
           text: draft
             ? `Draft #${draft.id} pending approval · FlowTube`
@@ -466,7 +568,11 @@ export async function runDirectorRatingsReview(
     webhookError = 'DISCORD_WEBHOOK_URL is not configured (memo generated locally only).';
   }
 
-  updateSettings(db, { director_last_review_at: now.toISOString() });
+  // Only advance director_last_review_at if webhook succeeded or no webhook URL is configured.
+  // If a configured webhook failed, leave director_last_review_at unchanged so the next hourly tick retries.
+  if (webhookSent || !settings.discord_webhook_url) {
+    updateSettings(db, { director_last_review_at: now.toISOString() });
+  }
 
   return {
     ok: true,

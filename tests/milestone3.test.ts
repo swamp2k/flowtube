@@ -7,6 +7,7 @@ import { callLlmJson } from '../src/services/llm.js';
 import { isYoutubeShort, updateSourceHygieneMetrics } from '../src/services/youtube.js';
 import { StreamManager } from '../src/services/streamer.js';
 import {
+  applyDirectorDraft,
   discardDirectorDraft,
   enrichSubscriptions,
   listDirectorDrafts,
@@ -355,6 +356,100 @@ describe('Milestone 3: AI TV Director Lineup Generator (Draft & Review)', () => 
 
     streamer.stopAll();
     await app.close();
+    db.close();
+  });
+
+  it('applyDirectorDraft upserts in place by channel_number, preserving id, dayparts, post-prime settings, and tune_events', async () => {
+    const db = openDatabase(':memory:');
+    db.prepare(
+      "INSERT INTO youtube_sources (yt_channel_id, name, rss_url) VALUES ('UC_KEEP_0000000000000001', 'KeepSrc', 'https://yt/1')",
+    ).run();
+    db.prepare(
+      "INSERT INTO youtube_sources (yt_channel_id, name, rss_url) VALUES ('UC_NEW_00000000000000002', 'NewSrc', 'https://yt/2')",
+    ).run();
+
+    // Existing Ch 101 (retained) with daypart, Plex post-prime config, and tune_event
+    db.prepare(
+      `INSERT INTO tv_channels (channel_number, name, post_prime_source, post_prime_config, post_prime_start)
+       VALUES (101, 'Old Tech Name', 'plex_library_genre', '{"library_id":"1","genre":"Sci-Fi"}', '23:00')`,
+    ).run();
+    // Existing Ch 202 (dropped)
+    db.prepare("INSERT INTO tv_channels (channel_number, name) VALUES (202, 'Dropped Channel')").run();
+
+    const retainedBefore = db.prepare('SELECT id FROM tv_channels WHERE channel_number = 101').get() as {
+      id: number;
+    };
+    db.prepare(
+      `INSERT INTO dayparts (tv_channel_id, name, start_time, end_time, min_duration_sec, max_duration_sec)
+       VALUES (?, 'Morning Shorts', '07:00', '11:00', 0, 900)`,
+    ).run(retainedBefore.id);
+    db.prepare(
+      `INSERT INTO tune_events (tv_channel_id, started_at, ended_at, duration_sec, is_surf_flip)
+       VALUES (?, '2026-12-09T20:00:00Z', '2026-12-09T20:30:00Z', 1800, 0)`,
+    ).run(retainedBefore.id);
+
+    // Insert a pending draft that keeps Ch 101 (renamed), drops Ch 202, and adds Ch 303
+    const proposal = {
+      director_memo: 'Updated dial.',
+      channels: [
+        {
+          channel_number: 101,
+          name: 'Tech Pulse Renamed',
+          vibe: 'Fast tech',
+          rewrite_titles: true,
+          loop_pool: true,
+          repeat_cooldown_hours: 12,
+          broadcast_start_hour: null,
+          broadcast_end_hour: null,
+          source_ids: [1, 2],
+          rationale: 'Keep Ch 101.',
+        },
+        {
+          channel_number: 303,
+          name: 'Brand New Net',
+          vibe: 'Fresh',
+          rewrite_titles: false,
+          loop_pool: false,
+          repeat_cooldown_hours: 48,
+          broadcast_start_hour: '20:00',
+          broadcast_end_hour: '02:00',
+          source_ids: [2],
+          rationale: 'Add Ch 303.',
+        },
+      ],
+    };
+    const draftInfo = db
+      .prepare("INSERT INTO director_drafts (kind, status, director_memo, proposal_json) VALUES ('ratings_review', 'pending', 'Updated dial.', ?)")
+      .run(JSON.stringify(proposal));
+
+    await applyDirectorDraft(db, Number(draftInfo.lastInsertRowid));
+
+    // Ch 101 kept exact same id, dayparts, post_prime_source, and tune_events!
+    const retainedAfter = db
+      .prepare('SELECT * FROM tv_channels WHERE channel_number = 101')
+      .get() as {
+      id: number;
+      name: string;
+      post_prime_source: string;
+      post_prime_config: string;
+      rewrite_titles: number;
+    };
+    expect(retainedAfter.id).toBe(retainedBefore.id);
+    expect(retainedAfter.name).toBe('Tech Pulse Renamed');
+    expect(retainedAfter.rewrite_titles).toBe(1);
+    expect(retainedAfter.post_prime_source).toBe('plex_library_genre');
+    expect(retainedAfter.post_prime_config).toContain('Sci-Fi');
+
+    const dayparts = db.prepare('SELECT * FROM dayparts WHERE tv_channel_id = ?').all(retainedBefore.id);
+    expect(dayparts).toHaveLength(1);
+
+    const tuneEvents = db.prepare('SELECT * FROM tune_events WHERE tv_channel_id = ?').all(retainedBefore.id);
+    expect(tuneEvents).toHaveLength(1);
+
+    // Ch 202 was removed; Ch 303 was added
+    expect(db.prepare('SELECT * FROM tv_channels WHERE channel_number = 202').get()).toBeUndefined();
+    expect(db.prepare('SELECT * FROM tv_channels WHERE channel_number = 303').get()).toBeDefined();
+
     db.close();
   });
 });

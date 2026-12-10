@@ -3,6 +3,7 @@ import { openDatabase } from '../src/db/index.js';
 import { getSettings, updateSettings } from '../src/services/settings.js';
 import {
   aggregateRatingsStats,
+  buildDiscordWebhookPayload,
   isRatingsReviewDue,
   runDirectorRatingsReview,
   type DiscordWebhookPayload,
@@ -11,7 +12,7 @@ import { listDirectorDrafts } from '../src/services/director.js';
 import { buildServer } from '../src/index.js';
 
 describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => {
-  it('aggregates last 14 days of tune_events ignoring <15s flips for watch time, ranking skips, and detecting upload starvation', () => {
+  it('aggregates last 14 days of tune_events, includes live channel flags, and computes Sweeps Week Awards', () => {
     const db = openDatabase(':memory:');
     const now = new Date('2026-12-10T16:00:00Z');
 
@@ -25,8 +26,14 @@ describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => 
        VALUES ('UC_STARVED_000000000002', 'RareDocs', 'https://yt/2', 0.3, 1800, 0)`,
     ).run();
 
-    db.prepare("INSERT INTO tv_channels (channel_number, name) VALUES (1, 'Tech Pulse')").run();
-    db.prepare("INSERT INTO tv_channels (channel_number, name) VALUES (2, 'Starved Docs')").run();
+    db.prepare(
+      `INSERT INTO tv_channels (channel_number, name, rewrite_titles, loop_pool, repeat_cooldown_hours, broadcast_start_hour, broadcast_end_hour)
+       VALUES (1, 'Tech Pulse', 1, 1, 24, NULL, NULL)`,
+    ).run();
+    db.prepare(
+      `INSERT INTO tv_channels (channel_number, name, rewrite_titles, loop_pool, repeat_cooldown_hours, broadcast_start_hour, broadcast_end_hour)
+       VALUES (2, 'Starved Docs', 0, 0, 72, '20:00', '02:00')`,
+    ).run();
     db.prepare('INSERT INTO channel_source_map (tv_channel_id, youtube_source_id) VALUES (1, 1)').run();
     db.prepare('INSERT INTO channel_source_map (tv_channel_id, youtube_source_id) VALUES (2, 2)').run();
 
@@ -40,22 +47,38 @@ describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => 
     insVid.run('h4', 1, 'V4');
     insVid.run('s1', 2, 'Rare Doc 1');
 
+    // Empty tune_events -> sweeps_awards cleanly omitted and webhook payload omits Awards field
+    const emptyStats = aggregateRatingsStats(db, { days: 14, now });
+    expect(emptyStats.sweeps_awards.couch_potato).toBeUndefined();
+    expect(emptyStats.sweeps_awards.hot_potato).toBeUndefined();
+    const emptyPayload = buildDiscordWebhookPayload({
+      memo: 'Quiet fortnight.',
+      stats: emptyStats,
+      draft: null,
+      reviewUrl: 'http://192.168.50.50:8484/?tab=channels&director=1',
+      now,
+    });
+    expect(emptyPayload.embeds[0].fields.some((f) => f.name.includes('Sweeps Week Awards'))).toBe(false);
+
     const insTune = db.prepare(
       `INSERT INTO tune_events (tv_channel_id, started_at, ended_at, duration_sec, is_surf_flip)
        VALUES (?, ?, ?, ?, ?)`,
     );
-    // Recent real watches on Ch 1 (3600s + 1800s = 5400s = 90m)
-    insTune.run(1, '2026-12-08T20:00:00Z', '2026-12-08T21:00:00Z', 3600, 0);
-    insTune.run(1, '2026-12-09T20:00:00Z', '2026-12-09T20:30:00Z', 1800, 0);
-    // 10s surf flip on Ch 1 -> must NOT be added to watch_seconds
+    // Late-night 60m marathon starting at local 23:00 on Ch 1
+    const lateStart = new Date(now.getTime() - 2 * 86400 * 1000);
+    lateStart.setHours(23, 0, 0, 0);
+    const lateEnd = new Date(lateStart.getTime() + 3600 * 1000);
+    insTune.run(1, lateStart.toISOString(), lateEnd.toISOString(), 3600, 0);
+    insTune.run(1, '2026-12-09T14:00:00Z', '2026-12-09T14:30:00Z', 1800, 0);
+    // 10s surf flip on Ch 1 -> ignored from watch_seconds, and only 1 flip so not eligible for Hot Potato
     insTune.run(1, '2026-12-09T21:00:00Z', '2026-12-09T21:00:10Z', 10, 1);
-    // Old event (>14 days ago) -> must be excluded completely
+    // Old event (>14 days ago) -> excluded completely
     insTune.run(1, '2026-11-01T10:00:00Z', '2026-11-01T12:00:00Z', 7200, 0);
 
-    // Ch 2 gets 3 quick surf flips (<15s) and 0 real watch sessions
+    // Ch 2 gets 3 quick surf flips (<15s): avg = (6 + 9 + 3) / 3 = 6.0s
     insTune.run(2, '2026-12-07T18:00:00Z', '2026-12-07T18:00:06Z', 6, 1);
     insTune.run(2, '2026-12-08T18:00:00Z', '2026-12-08T18:00:09Z', 9, 1);
-    insTune.run(2, '2026-12-09T18:00:00Z', '2026-12-09T18:00:04Z', 4, 1);
+    insTune.run(2, '2026-12-09T18:00:00Z', '2026-12-09T18:00:03Z', 3, 1);
 
     const stats = aggregateRatingsStats(db, { days: 14, now });
 
@@ -67,16 +90,45 @@ describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => 
     expect(stats.starved_channels).toHaveLength(1);
     expect(stats.starved_channels[0].name).toBe('Starved Docs');
 
+    // Live channel config flags included on ChannelRatingsStat
+    const ch1Stat = stats.channels.find((c) => c.channel_number === 1)!;
+    const ch2Stat = stats.channels.find((c) => c.channel_number === 2)!;
+    expect(ch1Stat.rewrite_titles).toBe(true);
+    expect(ch1Stat.loop_pool).toBe(true);
+    expect(ch1Stat.repeat_cooldown_hours).toBe(24);
+    expect(ch1Stat.broadcast_start_hour).toBeNull();
+    expect(ch2Stat.rewrite_titles).toBe(false);
+    expect(ch2Stat.loop_pool).toBe(false);
+    expect(ch2Stat.repeat_cooldown_hours).toBe(72);
+    expect(ch2Stat.broadcast_start_hour).toBe('20:00');
+    expect(ch2Stat.broadcast_end_hour).toBe('02:00');
+
+    // Sweeps Week Awards accurately computed
+    expect(stats.sweeps_awards.couch_potato).toMatchObject({
+      label: 'Late-Night MVP',
+      channel_number: 1,
+      name: 'Tech Pulse',
+      duration_minutes: 60,
+      is_late_night: true,
+    });
+    expect(stats.sweeps_awards.hot_potato).toEqual({
+      channel_number: 2,
+      name: 'Starved Docs',
+      avg_skip_seconds: 6,
+      skip_count: 3,
+    });
+
     db.close();
   });
 
-  it('runs Director review, posts plain HTTP Discord webhook with direct link, saves pending draft, and leaves live M3U/XMLTV untouched', async () => {
+  it('runs Director review, posts Discord webhook with Sweeps Awards, leaves live M3U/XMLTV untouched, and handles webhook failure retry', async () => {
     const { app, db, streamer } = await buildServer({
       config: { dbPath: ':memory:', port: 8484 },
       logger: false,
     });
 
     const now = new Date('2026-12-10T16:00:00Z');
+    // Enabling director_review_enabled for the first time seeds director_last_review_at
     updateSettings(db, {
       llm_provider: 'openai',
       llm_api_key: 'test-key',
@@ -84,6 +136,10 @@ describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => 
       discord_webhook_url: 'https://discord.com/api/webhooks/12345/secret-token',
       flowtube_public_url: 'http://192.168.50.50:8484',
     });
+
+    // Immediately after enabling, isRatingsReviewDue() MUST be false (prevents instant 0-minute memo)
+    expect(getSettings(db).director_last_review_at).not.toBe('');
+    expect(isRatingsReviewDue(db, new Date())).toBe(false);
 
     // Seed sources, live channel, video, and tune_events
     db.prepare(
@@ -110,61 +166,81 @@ describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => 
       `INSERT INTO tune_events (tv_channel_id, started_at, ended_at, duration_sec, is_surf_flip)
        VALUES (2, '2026-12-09T21:00:00Z', '2026-12-09T21:00:07Z', 7, 1)`,
     ).run();
+    db.prepare(
+      `INSERT INTO tune_events (tv_channel_id, started_at, ended_at, duration_sec, is_surf_flip)
+       VALUES (2, '2026-12-09T21:05:00Z', '2026-12-09T21:05:05Z', 5, 1)`,
+    ).run();
 
     await app.inject({ method: 'POST', url: '/api/schedule/rebuild', payload: {} });
     const m3uBefore = (await app.inject({ method: 'GET', url: '/playlist.m3u' })).body;
     const epgBefore = (await app.inject({ method: 'GET', url: '/epg.xml' })).body;
 
-    expect(isRatingsReviewDue(db, now)).toBe(true);
+    const llmSuccessPayload = {
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              ratings_memo:
+                "Sweeps week is in, chief: Live Tech pulled 45 solid minutes while Sleepy Hour won Remote-Control Hot Potato.\nSleepy Hour is starving at 0.2 uploads/month — let's move that dormant feed to Channel 999 Public Access.\nDraft's sitting on your desk whenever you want to pull the trigger.",
+              has_changes: true,
+              channels: [
+                {
+                  channel_number: 1,
+                  name: 'Live Tech',
+                  vibe: 'Sharp hardware & tech analysis',
+                  rewrite_titles: false,
+                  loop_pool: true,
+                  repeat_cooldown_hours: 24,
+                  broadcast_start_hour: null,
+                  broadcast_end_hour: null,
+                  source_ids: [1],
+                  rationale: 'Your clear ratings winner.',
+                },
+                {
+                  channel_number: 999,
+                  name: 'Public Access',
+                  vibe: 'Dormant archive',
+                  rewrite_titles: false,
+                  loop_pool: true,
+                  repeat_cooldown_hours: 72,
+                  broadcast_start_hour: null,
+                  broadcast_end_hour: null,
+                  source_ids: [2],
+                  rationale: 'Moves upload-starved dormant feed off prime dial.',
+                },
+              ],
+            }),
+          },
+        },
+      ],
+    };
 
+    // Case A: Webhook returns HTTP 500 -> director_last_review_at MUST NOT advance
+    const oldReviewAt = '2026-11-20T00:00:00.000Z';
+    updateSettings(db, { director_last_review_at: oldReviewAt });
+    const failingWebhookFetch = (async (url: string) => {
+      if (url.includes('/chat/completions')) {
+        return { ok: true, status: 200, json: async () => llmSuccessPayload };
+      }
+      if (url.includes('discord.com/api/webhooks')) {
+        return { ok: false, status: 500 };
+      }
+      return { ok: false, status: 404 };
+    }) as unknown as typeof fetch;
+
+    const failedWhRes = await runDirectorRatingsReview(db, { now, fetchFn: failingWebhookFetch });
+    expect(failedWhRes.ok).toBe(true);
+    if (!failedWhRes.ok) throw new Error('expected ok');
+    expect(failedWhRes.webhookSent).toBe(false);
+    expect(getSettings(db).director_last_review_at).toBe(oldReviewAt);
+    expect(isRatingsReviewDue(db, now)).toBe(true); // still due for retry!
+
+    // Case B: Webhook succeeds -> delivers Sweeps Awards embed & advances director_last_review_at
     let capturedWebhookUrl = '';
     let capturedWebhookPayload: DiscordWebhookPayload | null = null;
-
-    const mockFetch = (async (url: string, init?: RequestInit) => {
+    const okFetch = (async (url: string, init?: RequestInit) => {
       if (url.includes('/chat/completions')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            choices: [
-              {
-                message: {
-                  content: JSON.stringify({
-                    ratings_memo:
-                      "Sweeps week is in, chief: Live Tech pulled 45 solid minutes while Sleepy Hour got flipped past in 7 seconds flat.\nSleepy Hour is starving at 0.2 uploads/month — let's move that dormant feed to Channel 999 Public Access and keep your dial punchy.\nDraft's sitting on your desk whenever you want to pull the trigger.",
-                    has_changes: true,
-                    channels: [
-                      {
-                        channel_number: 1,
-                        name: 'Live Tech',
-                        vibe: 'Sharp hardware & tech analysis',
-                        rewrite_titles: false,
-                        loop_pool: true,
-                        repeat_cooldown_hours: 24,
-                        broadcast_start_hour: null,
-                        broadcast_end_hour: null,
-                        source_ids: [1],
-                        rationale: 'Your clear ratings winner.',
-                      },
-                      {
-                        channel_number: 999,
-                        name: 'Public Access',
-                        vibe: 'Dormant archive',
-                        rewrite_titles: false,
-                        loop_pool: true,
-                        repeat_cooldown_hours: 72,
-                        broadcast_start_hour: null,
-                        broadcast_end_hour: null,
-                        source_ids: [2],
-                        rationale: 'Moves upload-starved dormant feed off prime dial.',
-                      },
-                    ],
-                  }),
-                },
-              },
-            ],
-          }),
-        };
+        return { ok: true, status: 200, json: async () => llmSuccessPayload };
       }
       if (url.includes('discord.com/api/webhooks')) {
         capturedWebhookUrl = url;
@@ -174,11 +250,10 @@ describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => 
       return { ok: false, status: 404 };
     }) as unknown as typeof fetch;
 
-    const result = await runDirectorRatingsReview(db, { now, fetchFn: mockFetch });
+    const result = await runDirectorRatingsReview(db, { now, fetchFn: okFetch });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error('expected ok');
 
-    // Discord webhook POST verified
     expect(result.webhookSent).toBe(true);
     expect(result.webhookStatus).toBe(204);
     expect(capturedWebhookUrl).toBe('https://discord.com/api/webhooks/12345/secret-token');
@@ -187,15 +262,20 @@ describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => 
     expect(capturedWebhookPayload!.content).toContain(
       `http://192.168.50.50:8484/?tab=channels&director=1&draft=${result.draft!.id}`,
     );
-    expect(capturedWebhookPayload!.embeds[0].description).toContain('Sweeps week is in');
 
-    // Pending draft saved with kind = 'ratings_review'
+    const awardsField = capturedWebhookPayload!.embeds[0].fields.find((f) =>
+      f.name.includes('Sweeps Week Awards'),
+    );
+    expect(awardsField).toBeDefined();
+    expect(awardsField!.value).toContain('Live Tech');
+    expect(awardsField!.value).toContain('Remote-Control Hot Potato');
+    expect(awardsField!.value).toContain('Sleepy Hour');
+
+    // Pending draft saved & live M3U/XMLTV remain completely untouched
     expect(result.draft).not.toBeNull();
     expect(result.draft!.kind).toBe('ratings_review');
     expect(result.draft!.status).toBe('pending');
     expect(listDirectorDrafts(db)[0].id).toBe(result.draft!.id);
-
-    // Live M3U & XMLTV remain completely untouched until explicit approval
     expect((await app.inject({ method: 'GET', url: '/playlist.m3u' })).body).toBe(m3uBefore);
     expect((await app.inject({ method: 'GET', url: '/epg.xml' })).body).toBe(epgBefore);
 
@@ -205,7 +285,6 @@ describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => 
     expect(isRatingsReviewDue(db, fiveDaysLater)).toBe(false);
     expect(isRatingsReviewDue(db, fourteenDaysLater)).toBe(true);
 
-    // Disabled toggle suppresses scheduled runs
     updateSettings(db, { director_review_enabled: false });
     expect(isRatingsReviewDue(db, fourteenDaysLater)).toBe(false);
 

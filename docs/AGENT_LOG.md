@@ -69,3 +69,12 @@
   - Exposed `POST /api/director/review` in `src/routes/api.ts` and wired an hourly persistent 14-day check in `src/index.ts`.
   - Added Settings UI section (enable toggle, Discord Webhook URL, FlowTube Public URL, **"Run Director Review Now"** button) in `web/src/components/SettingsView.tsx` and query-param deep-linking (`/?tab=channels&director=1&draft=<id>`) in `App.tsx` + `DirectorPanel.tsx`.
   - Added `tests/milestone4.test.ts` verifying 14-day aggregation (<15s flip exclusion + skip ranking + upload starvation), Discord webhook POST payload, pending `ratings_review` draft creation without modifying live M3U/XMLTV, and 14-day schedule gating.
+
+## 2026-12-10 — Post-M4 Review Fixes & Sweeps Week Awards
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Refactored `applyDirectorDraft()` (`src/services/director.ts`) to upsert `tv_channels` in place by `channel_number`, preserving `id`, `dayparts`, Plex/Jellyfin post-prime-time config, and `tune_events` for retained channels while deleting only dropped channels.
+  - Extended `ChannelRatingsStat` (`src/services/ratingsReview.ts`) with live channel config flags (`rewrite_titles`, `loop_pool`, `repeat_cooldown_hours`, `broadcast_start_hour`, `broadcast_end_hour`) and updated the Director Ratings prompt to preserve them unless intentionally changed.
+  - Hardened `director_last_review_at` scheduling: enabling `director_review_enabled` for the first time seeds `director_last_review_at` (`src/services/settings.ts`), and failed Discord webhook deliveries no longer advance `director_last_review_at` so the next hourly tick retries.
+  - Added deterministic **Sweeps Week Awards** (`Couch Potato` / `Late-Night MVP` and `Remote-Control Hot Potato`) computed from 14-day `tune_events` and rendered in the Discord embed (`🏆 Sweeps Week Awards`) when qualifying data exists.
+  - Expanded `tests/milestone3.test.ts` and `tests/milestone4.test.ts` to cover all four changes.
