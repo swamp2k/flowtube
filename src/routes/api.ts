@@ -22,6 +22,7 @@ import {
   proposeInitialLineup,
 } from '../services/director.js';
 import { runDirectorRatingsReview } from '../services/ratingsReview.js';
+import { testPaseoConnection } from '../services/llm.js';
 import {
   listJellyfinGenres,
   listJellyfinLibraries,
@@ -555,4 +556,11 @@ export function registerApiRoutes(
   );
 
   app.get('/api/plex/playlists', async () => listPlexPlaylists(db));
+
+  // Paseo daemon connectivity check (when using Paseo subscription-backed LLM provider)
+  app.post<{ Body: { host?: string } }>('/api/llm/paseo/test', async (req) => {
+    const settings = getSettings(db);
+    const host = req.body?.host ?? settings.llm_base_url;
+    return await testPaseoConnection(host);
+  });
 }

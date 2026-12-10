@@ -88,3 +88,11 @@
   - Fixed Discord webhook retry loop (`src/services/ratingsReview.ts`, `src/services/settings.ts`, `src/db/schema.sql`, `src/index.ts`): added `director_last_attempt_at` with 6-hour `RETRY_BACKOFF_MS` and scheduled retry reuse of recent (<24h) pending `ratings_review` drafts without re-calling the LLM.
   - Added `fonts-dejavu-core` and `TZ=Europe/Copenhagen` default to `Dockerfile`.
   - Expanded `tests/endpoints.test.ts` and `tests/milestone4.test.ts` to verify all broadcast normalization, bumper, SMPTE, and 6h retry-reuse invariants.
+
+## 2026-12-10 — Native Paseo LLM Provider (Alongside API Key Providers)
+- **Agent:** Gemini 4 Neon (High)
+- **Summary of changes:**
+  - Added `'paseo'` as a first-class option on `LlmProvider` (`src/services/settings.ts`, `src/services/llm.ts`) while keeping `openai`, `anthropic`, `gemini`, and `disabled` completely intact.
+  - Implemented `callPaseoLlmJson` & `testPaseoConnection` using `@getpaseo/cli` against the configured Paseo daemon host (`llm_base_url` / `PASEO_HOST`): runs ephemeral turns inside a hidden `--background` workspace, reads the final `assistant_message` via `paseo logs --json`, parses JSON cleanly, and deletes the agent + archives the background workspace in `finally`.
+  - Exposed `POST /api/llm/paseo/test`, updated `SettingsView.tsx` with Paseo host/model fields + Test Paseo Connection button, and installed `@getpaseo/cli` in `Dockerfile`.
+  - Added unit tests in `tests/milestone3.test.ts` verifying Paseo invocation, JSON extraction, and cleanup.

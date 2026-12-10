@@ -175,10 +175,10 @@ Open the Web UI at `http://<unraid-ip>:8484`.
 | `POLL_INTERVAL_MINUTES` | `60` | Background YouTube RSS poll & rolling EPG refresh interval |
 | `SCHEDULE_HORIZON_HOURS` | `26` | How many hours ahead to generate EPG slots |
 | `TUNER_COUNT` | `8` | Advertised HDHomeRun tuner count for Plex |
-| `LLM_PROVIDER` | `disabled` | Optional AI provider (`openai`, `anthropic`, `gemini`, or `disabled`) |
-| `LLM_API_KEY` | *(unset)* | API key for the configured LLM provider (or provider-specific `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`) |
-| `LLM_BASE_URL` | *(provider default)* | Optional custom base URL (e.g., Ollama, OpenRouter) |
-| `LLM_MODEL` | *(provider default)* | Optional model override |
+| `LLM_PROVIDER` | `disabled` | Optional AI provider (`paseo`, `openai`, `anthropic`, `gemini`, or `disabled`) |
+| `LLM_API_KEY` | *(unset)* | API key for API-key providers (or provider-specific `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`; not needed for `paseo`) |
+| `LLM_BASE_URL` / `PASEO_HOST` | *(provider default)* | Custom API base URL (e.g., Ollama, OpenRouter) or Paseo daemon host (e.g. `192.168.50.50:6767`) |
+| `LLM_MODEL` | *(provider default)* | Model override (or Paseo `provider/model` like `antigravity/gemini-4-neon` or `claude/haiku`) |
 | `DISCORD_WEBHOOK_URL` | *(unset)* | Plain Discord webhook URL for 14-day Director Ratings Memos |
 | `FLOWTUBE_PUBLIC_URL` | *(auto-detected / `HOST_URL`)* | Public FlowTube URL used for direct review links in Discord memos |
 

@@ -3,7 +3,7 @@ import type { ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { openDatabase, type TuneEventRow, type YoutubeSourceRow } from '../src/db/index.js';
 import { getSettings, updateSettings } from '../src/services/settings.js';
-import { callLlmJson } from '../src/services/llm.js';
+import { callLlmJson, normalizePaseoHost, testPaseoConnection, type PaseoExecFn } from '../src/services/llm.js';
 import { isYoutubeShort, updateSourceHygieneMetrics } from '../src/services/youtube.js';
 import { StreamManager } from '../src/services/streamer.js';
 import {
@@ -111,6 +111,67 @@ describe('Part A: Milestone 1 & 2 Review Fixes', () => {
     updateSettings(db, { llm_provider: 'gemini', llm_api_key: 'k' });
     await callLlmJson(db, { systemPrompt: 's', userPrompt: 'u', maxTokens: 7000 }, mockFetch);
     expect((capturedBody.generationConfig as { maxOutputTokens?: number }).maxOutputTokens).toBe(7000);
+
+    db.close();
+  });
+
+  it('supports paseo subscription-backed LLM provider via CLI and cleans up ephemeral agent & workspace', async () => {
+    const db = openDatabase(':memory:');
+    updateSettings(db, {
+      llm_provider: 'paseo',
+      llm_base_url: 'http://192.168.50.50:6767/',
+      llm_model: 'antigravity/gemini-4-neon',
+    });
+
+    expect(normalizePaseoHost('http://192.168.50.50:6767/')).toBe('192.168.50.50:6767');
+
+    const executedCmds: string[][] = [];
+    const mockPaseoExec: PaseoExecFn = async (args) => {
+      executedCmds.push(args);
+      if (args.includes('status')) {
+        return JSON.stringify({
+          daemonVersion: '0.18.2',
+          providers: [
+            { provider: 'antigravity', available: true },
+            { provider: 'claude', available: false },
+          ],
+        });
+      }
+      if (args.includes('workspace') && args.includes('create')) {
+        return JSON.stringify({ id: 'wks_ephemeral_1' });
+      }
+      if (args.includes('run')) {
+        return JSON.stringify({ agentId: 'agt_ephemeral_1', status: 'completed' });
+      }
+      if (args.includes('logs')) {
+        return JSON.stringify({
+          agentId: 'agt_ephemeral_1',
+          items: [
+            {
+              type: 'assistant_message',
+              text: 'Here is the JSON:\n```json\n{"vid_1":"Clean TV Title"}\n```',
+            },
+          ],
+        });
+      }
+      return '{}';
+    };
+
+    const status = await testPaseoConnection('http://192.168.50.50:6767', mockPaseoExec);
+    expect(status).toEqual({ ok: true, daemonVersion: '0.18.2', providers: ['antigravity'] });
+
+    const res = await callLlmJson<Record<string, string>>(db, {
+      systemPrompt: 'Rewrite titles',
+      userPrompt: 'vid_1',
+      paseoExecFn: mockPaseoExec,
+    });
+    expect(res).toEqual({ ok: true, data: { vid_1: 'Clean TV Title' } });
+
+    // Verify background workspace creation, run with normalized host & model, logs read, and cleanup
+    expect(executedCmds.some((c) => c.includes('--host') && c.includes('192.168.50.50:6767') && c.includes('--background'))).toBe(true);
+    expect(executedCmds.some((c) => c.includes('run') && c.includes('antigravity/gemini-4-neon'))).toBe(true);
+    expect(executedCmds.some((c) => c.includes('delete') && c.includes('agt_ephemeral_1'))).toBe(true);
+    expect(executedCmds.some((c) => c.includes('archive') && c.includes('wks_ephemeral_1'))).toBe(true);
 
     db.close();
   });

@@ -45,7 +45,7 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/web/dist ./web/dist
 
-RUN mkdir -p /data /tmp/flowtube-cache
+RUN npm install -g @getpaseo/cli && mkdir -p /data /tmp/flowtube-cache
 
 EXPOSE 8484
 

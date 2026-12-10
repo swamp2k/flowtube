@@ -2,7 +2,7 @@ import type { DB } from '../db/index.js';
 
 export type VoteBouncerAction = 'block' | 'graveyard' | 'allow';
 export type HwAccelMode = 'auto' | 'nvenc' | 'vaapi' | 'cpu';
-export type LlmProvider = 'disabled' | 'openai' | 'anthropic' | 'gemini';
+export type LlmProvider = 'disabled' | 'openai' | 'anthropic' | 'gemini' | 'paseo';
 
 export interface AppSettings {
   maintenance_enabled: boolean;
@@ -75,6 +75,7 @@ export function getSettings(db: DB): AppSettings {
     llmProvRaw === 'openai' ||
     llmProvRaw === 'anthropic' ||
     llmProvRaw === 'gemini' ||
+    llmProvRaw === 'paseo' ||
     llmProvRaw === 'disabled'
       ? llmProvRaw
       : 'disabled';
@@ -103,7 +104,11 @@ export function getSettings(db: DB): AppSettings {
     hw_accel: hwAccel,
     llm_provider: llmProvider,
     llm_api_key: map.get('llm_api_key') || envApiKey,
-    llm_base_url: (map.get('llm_base_url') || process.env.LLM_BASE_URL || '').replace(/\/+$/, ''),
+    llm_base_url: (
+      map.get('llm_base_url') ||
+      (llmProvider === 'paseo' ? process.env.PASEO_HOST || process.env.LLM_BASE_URL : process.env.LLM_BASE_URL) ||
+      ''
+    ).replace(/\/+$/, ''),
     llm_model: map.get('llm_model') || process.env.LLM_MODEL || '',
     director_review_enabled: (map.get('director_review_enabled') ?? 'false') === 'true',
     discord_webhook_url: (map.get('discord_webhook_url') || process.env.DISCORD_WEBHOOK_URL || '').trim(),

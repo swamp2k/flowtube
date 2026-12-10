@@ -9,6 +9,7 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
   const [notice, setNotice] = useState<string | null>(null);
   const [jfTest, setJfTest] = useState<string | null>(null);
   const [plexTest, setPlexTest] = useState<string | null>(null);
+  const [paseoTest, setPaseoTest] = useState<string | null>(null);
   const [runningReview, setRunningReview] = useState(false);
   const [reviewResult, setReviewResult] = useState<RatingsReviewResponse | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
@@ -51,6 +52,16 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
     setPlexTest(
       res.ok
         ? `Connected to ${res.serverName ?? 'Plex'} (v${res.version ?? '?'})`
+        : `Connection failed: ${res.error}`,
+    );
+  };
+
+  const handleTestPaseo = async () => {
+    setPaseoTest('Testing Paseo daemon…');
+    const res = await api.testPaseo(settings.llm_base_url);
+    setPaseoTest(
+      res.ok
+        ? `Connected to Paseo v${res.daemonVersion ?? '?'} (available: ${(res.providers ?? []).join(', ') || 'none'})`
         : `Connection failed: ${res.error}`,
     );
   };
@@ -222,51 +233,80 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
             >
               <option value="disabled">Disabled</option>
+              <option value="paseo">Paseo (Subscription-backed agents — no API key)</option>
               <option value="openai">OpenAI / OpenAI-Compatible (OpenRouter, Ollama)</option>
-              <option value="anthropic">Anthropic (Claude)</option>
-              <option value="gemini">Google Gemini</option>
+              <option value="anthropic">Anthropic (Claude API Key)</option>
+              <option value="gemini">Google Gemini (API Key)</option>
             </select>
           </div>
           <div>
-            <label className="block text-xs text-slate-400">Model (optional override)</label>
+            <label className="block text-xs text-slate-400">
+              {settings.llm_provider === 'paseo'
+                ? 'Paseo Provider / Model (optional)'
+                : 'Model (optional override)'}
+            </label>
             <input
               type="text"
               value={settings.llm_model}
               disabled={settings.llm_provider === 'disabled'}
               onChange={(e) => setSettings({ ...settings, llm_model: e.target.value })}
               placeholder={
-                settings.llm_provider === 'anthropic'
-                  ? 'claude-3-5-haiku-latest'
-                  : settings.llm_provider === 'gemini'
-                    ? 'gemini-2.0-flash'
-                    : 'gpt-4o-mini'
+                settings.llm_provider === 'paseo'
+                  ? 'antigravity/gemini-4-neon (or claude/haiku, codex/gpt-5.4)'
+                  : settings.llm_provider === 'anthropic'
+                    ? 'claude-3-5-haiku-latest'
+                    : settings.llm_provider === 'gemini'
+                      ? 'gemini-2.0-flash'
+                      : 'gpt-4o-mini'
               }
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 disabled:opacity-40"
             />
           </div>
-          <div>
-            <label className="block text-xs text-slate-400">API Key</label>
-            <input
-              type="password"
-              value={settings.llm_api_key}
-              disabled={settings.llm_provider === 'disabled'}
-              onChange={(e) => setSettings({ ...settings, llm_api_key: e.target.value })}
-              placeholder="Or set LLM_API_KEY env var"
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 disabled:opacity-40"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-400">Base URL (optional — e.g. Ollama / OpenRouter)</label>
+          {settings.llm_provider !== 'paseo' && (
+            <div>
+              <label className="block text-xs text-slate-400">API Key</label>
+              <input
+                type="password"
+                value={settings.llm_api_key}
+                disabled={settings.llm_provider === 'disabled'}
+                onChange={(e) => setSettings({ ...settings, llm_api_key: e.target.value })}
+                placeholder="Or set LLM_API_KEY env var"
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 disabled:opacity-40"
+              />
+            </div>
+          )}
+          <div className={settings.llm_provider === 'paseo' ? 'sm:col-span-2' : ''}>
+            <label className="block text-xs text-slate-400">
+              {settings.llm_provider === 'paseo'
+                ? 'Paseo Daemon Host (e.g. 192.168.50.50:6767 or PASEO_HOST env)'
+                : 'Base URL (optional — e.g. Ollama / OpenRouter)'}
+            </label>
             <input
               type="text"
               value={settings.llm_base_url}
               disabled={settings.llm_provider === 'disabled'}
               onChange={(e) => setSettings({ ...settings, llm_base_url: e.target.value })}
-              placeholder="Leave blank for provider default"
+              placeholder={
+                settings.llm_provider === 'paseo'
+                  ? '192.168.50.50:6767'
+                  : 'Leave blank for provider default'
+              }
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 disabled:opacity-40"
             />
           </div>
         </div>
+        {settings.llm_provider === 'paseo' && (
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => void handleTestPaseo()}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            >
+              Test Paseo Connection
+            </button>
+            {paseoTest && <span className="text-xs text-slate-300">{paseoTest}</span>}
+          </div>
+        )}
       </div>
 
       {/* 14-Day Director Ratings Memo (Discord Webhook) */}

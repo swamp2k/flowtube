@@ -1,6 +1,6 @@
 export type VoteBouncerAction = 'block' | 'graveyard' | 'allow';
 export type HwAccelMode = 'auto' | 'nvenc' | 'vaapi' | 'cpu';
-export type LlmProvider = 'disabled' | 'openai' | 'anthropic' | 'gemini';
+export type LlmProvider = 'disabled' | 'openai' | 'anthropic' | 'gemini' | 'paseo';
 export type PostPrimeSource =
   | 'off'
   | 'library_genre'
