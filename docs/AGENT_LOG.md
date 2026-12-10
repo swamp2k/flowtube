@@ -78,3 +78,13 @@
   - Hardened `director_last_review_at` scheduling: enabling `director_review_enabled` for the first time seeds `director_last_review_at` (`src/services/settings.ts`), and failed Discord webhook deliveries no longer advance `director_last_review_at` so the next hourly tick retries.
   - Added deterministic **Sweeps Week Awards** (`Couch Potato` / `Late-Night MVP` and `Remote-Control Hot Potato`) computed from 14-day `tune_events` and rendered in the Discord embed (`🏆 Sweeps Week Awards`) when qualifying data exists.
   - Expanded `tests/milestone3.test.ts` and `tests/milestone4.test.ts` to cover all four changes.
+
+## 2026-12-10 — Broadcast Normalization, SMPTE Bars, 5s Ident Bumper & Webhook Retry Backoff
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Standardized all MPEG-TS segments (`src/services/streamer.ts`) to uniform `1280x720@30fps` (`SAR 1:1`, `-r 30`, `-g 60`, `-fflags +genpts`, `AAC 128k 48kHz stereo`) with a single combined `-vf` per encoder mode (NVENC/VAAPI/CPU) and `-af dynaudnorm=f=150:g=15` on real program streams only.
+  - Replaced dark standby/off-air slates with `smptehdbars` + silent audio and fail-safe `drawtext` overlay (`escapeDrawtext` + `resolveFontPath`).
+  - Added 5-second retro cable station ident bumper (`buildBumperFfmpegArgs`) played between consecutive program segments while pre-resolving the next slot's stream URL in parallel (no bumper on initial tune-in, no bumper→bumper chaining, zero-drift wall-clock seek recalculation).
+  - Fixed Discord webhook retry loop (`src/services/ratingsReview.ts`, `src/services/settings.ts`, `src/db/schema.sql`, `src/index.ts`): added `director_last_attempt_at` with 6-hour `RETRY_BACKOFF_MS` and scheduled retry reuse of recent (<24h) pending `ratings_review` drafts without re-calling the LLM.
+  - Added `fonts-dejavu-core` and `TZ=Europe/Copenhagen` default to `Dockerfile`.
+  - Expanded `tests/endpoints.test.ts` and `tests/milestone4.test.ts` to verify all broadcast normalization, bumper, SMPTE, and 6h retry-reuse invariants.

@@ -11,6 +11,8 @@ import {
 
 export const REVIEW_INTERVAL_DAYS = 14;
 export const REVIEW_INTERVAL_MS = REVIEW_INTERVAL_DAYS * 24 * 60 * 60 * 1000;
+export const RETRY_BACKOFF_MS = 6 * 60 * 60 * 1000; // 6-hour retry backoff on failed webhook/LLM attempts
+const REUSABLE_DRAFT_WINDOW_MS = 24 * 60 * 60 * 1000; // reuse recent pending ratings_review draft on scheduled retries
 
 export interface ChannelRatingsStat {
   channel_id: number;
@@ -442,23 +444,75 @@ export async function sendDiscordWebhook(
 }
 
 /**
- * Check whether the 14-day scheduled Director ratings review is due.
+ * Check whether the 14-day scheduled Director ratings review is due,
+ * respecting the 6-hour retry backoff (`director_last_attempt_at`) so failed webhooks don't spam hourly.
  */
 export function isRatingsReviewDue(db: DB, now: Date = new Date()): boolean {
   const settings = getSettings(db);
   if (!settings.director_review_enabled) return false;
+
+  if (settings.director_last_attempt_at) {
+    const lastAttemptMs = new Date(settings.director_last_attempt_at).getTime();
+    if (Number.isFinite(lastAttemptMs) && now.getTime() - lastAttemptMs < RETRY_BACKOFF_MS) {
+      return false;
+    }
+  }
+
   if (!settings.director_last_review_at) return true;
   const lastMs = new Date(settings.director_last_review_at).getTime();
   if (!Number.isFinite(lastMs)) return true;
   return now.getTime() - lastMs >= REVIEW_INTERVAL_MS;
 }
 
+function parseSqliteTimestampMs(ts: string): number {
+  const iso = ts.includes('T') ? ts : `${ts.replace(' ', 'T')}Z`;
+  return new Date(iso).getTime();
+}
+
+function findRecentPendingRatingsDraft(db: DB, now: Date): DirectorDraftView | null {
+  const row = db
+    .prepare(
+      `SELECT * FROM director_drafts
+       WHERE kind = 'ratings_review' AND status = 'pending'
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .get() as DirectorDraftRow | undefined;
+  if (!row) return null;
+
+  const createdMs = parseSqliteTimestampMs(row.created_at);
+  if (Number.isFinite(createdMs) && Math.abs(now.getTime() - createdMs) > REUSABLE_DRAFT_WINDOW_MS) {
+    return null;
+  }
+
+  let channels: DirectorProposedChannel[] = [];
+  try {
+    const parsed = JSON.parse(row.proposal_json) as
+      | { channels?: DirectorProposedChannel[] }
+      | DirectorProposedChannel[];
+    channels = Array.isArray(parsed) ? parsed : (parsed.channels ?? []);
+  } catch {
+    channels = [];
+  }
+
+  return {
+    id: row.id,
+    kind: row.kind,
+    status: row.status,
+    director_memo: row.director_memo,
+    channels,
+    created_at: row.created_at,
+    applied_at: row.applied_at,
+  };
+}
+
 /**
  * Run the 14-day TV Director Ratings Review:
  * 1. Aggregate last 14 days of tune_events + upload health.
- * 2. Call TV Director LLM for a 3-5 line 90s cable-exec ratings memo + optional lineup draft.
- * 3. Save any proposed changes as a pending `ratings_review` draft (NEVER alters live lineup).
- * 4. POST summary + direct review link to Discord webhook if configured.
+ * 2. On scheduled retries (`scheduled: true`), reuse a recent (<24h) pending ratings_review draft
+ *    without calling the LLM again or inserting duplicate drafts.
+ * 3. Otherwise call TV Director LLM for a 3-5 line 90s cable-exec ratings memo + optional lineup draft.
+ * 4. Save any proposed changes as a pending `ratings_review` draft (NEVER alters live lineup).
+ * 5. POST summary + direct review link to Discord webhook if configured.
  */
 export async function runDirectorRatingsReview(
   db: DB,
@@ -467,77 +521,89 @@ export async function runDirectorRatingsReview(
     fetchFn?: typeof fetch;
     fallbackPublicUrl?: string;
     timeoutMs?: number;
+    scheduled?: boolean;
   } = {},
 ): Promise<RatingsReviewResult> {
   const now = options.now ?? new Date();
   const fetchFn = options.fetchFn ?? fetch;
   const settings = getSettings(db);
 
+  // Record attempt timestamp immediately so failed runs respect the 6-hour retry backoff
+  updateSettings(db, { director_last_attempt_at: now.toISOString() });
+
   const stats = aggregateRatingsStats(db, { days: REVIEW_INTERVAL_DAYS, now });
-  const enrichment = enrichSubscriptions(db);
 
-  const userPrompt = [
-    `14-Day Viewing & Channel Health Stats:`,
-    JSON.stringify(stats, null, 2),
-    `\nAll Enabled Subscriptions (${enrichment.totalEnabled} total):`,
-    JSON.stringify(enrichment.subscriptions, null, 2),
-  ].join('\n');
-
-  const llmRes = await callLlmJson<Record<string, unknown>>(
-    db,
-    {
-      systemPrompt: RATINGS_DIRECTOR_SYSTEM_PROMPT,
-      userPrompt,
-      maxTokens: 8192,
-      timeoutMs: options.timeoutMs ?? 45_000,
-      temperature: 0.5,
-    },
-    fetchFn,
-  );
-
-  if (!llmRes.ok) {
-    return { ok: false, error: llmRes.error, disabled: llmRes.disabled };
-  }
-
-  const memo =
-    typeof llmRes.data?.ratings_memo === 'string' && llmRes.data.ratings_memo.trim()
-      ? llmRes.data.ratings_memo.trim().slice(0, 1500)
-      : 'Ratings book is in. Check the dial when you have a minute.';
-
-  // Optionally save concrete suggestions as a pending draft (never auto-apply!)
+  let memo: string;
   let draft: DirectorDraftView | null = null;
-  const hasChanges = llmRes.data?.has_changes !== false;
-  const rawChannels = llmRes.data?.channels;
 
-  if (hasChanges && Array.isArray(rawChannels) && rawChannels.length > 0) {
-    const validIds = new Set(enrichment.subscriptions.map((s) => s.source_id));
-    try {
-      const sanitized: DirectorProposedChannel[] = sanitizeChannels(rawChannels, validIds);
-      const payload: DirectorProposal = {
-        director_memo: memo,
-        channels: sanitized,
-      };
-      const info = db
-        .prepare(
-          `INSERT INTO director_drafts (kind, status, director_memo, proposal_json)
-           VALUES ('ratings_review', 'pending', ?, ?)`,
-        )
-        .run(memo, JSON.stringify(payload));
-      const row = db
-        .prepare('SELECT * FROM director_drafts WHERE id = ?')
-        .get(info.lastInsertRowid) as DirectorDraftRow;
-      draft = {
-        id: row.id,
-        kind: row.kind,
-        status: row.status,
-        director_memo: row.director_memo,
-        channels: sanitized,
-        created_at: row.created_at,
-        applied_at: row.applied_at,
-      };
-    } catch {
-      // If optional channels array was invalid, still deliver the memo safely without saving a broken draft
-      draft = null;
+  const reusableDraft = options.scheduled ? findRecentPendingRatingsDraft(db, now) : null;
+  if (reusableDraft) {
+    memo = reusableDraft.director_memo;
+    draft = reusableDraft;
+  } else {
+    const enrichment = enrichSubscriptions(db);
+    const userPrompt = [
+      `14-Day Viewing & Channel Health Stats:`,
+      JSON.stringify(stats, null, 2),
+      `\nAll Enabled Subscriptions (${enrichment.totalEnabled} total):`,
+      JSON.stringify(enrichment.subscriptions, null, 2),
+    ].join('\n');
+
+    const llmRes = await callLlmJson<Record<string, unknown>>(
+      db,
+      {
+        systemPrompt: RATINGS_DIRECTOR_SYSTEM_PROMPT,
+        userPrompt,
+        maxTokens: 8192,
+        timeoutMs: options.timeoutMs ?? 45_000,
+        temperature: 0.5,
+      },
+      fetchFn,
+    );
+
+    if (!llmRes.ok) {
+      return { ok: false, error: llmRes.error, disabled: llmRes.disabled };
+    }
+
+    memo =
+      typeof llmRes.data?.ratings_memo === 'string' && llmRes.data.ratings_memo.trim()
+        ? llmRes.data.ratings_memo.trim().slice(0, 1500)
+        : 'Ratings book is in. Check the dial when you have a minute.';
+
+    // Optionally save concrete suggestions as a pending draft (never auto-apply!)
+    const hasChanges = llmRes.data?.has_changes !== false;
+    const rawChannels = llmRes.data?.channels;
+
+    if (hasChanges && Array.isArray(rawChannels) && rawChannels.length > 0) {
+      const validIds = new Set(enrichment.subscriptions.map((s) => s.source_id));
+      try {
+        const sanitized: DirectorProposedChannel[] = sanitizeChannels(rawChannels, validIds);
+        const payload: DirectorProposal = {
+          director_memo: memo,
+          channels: sanitized,
+        };
+        const info = db
+          .prepare(
+            `INSERT INTO director_drafts (kind, status, director_memo, proposal_json, created_at)
+             VALUES ('ratings_review', 'pending', ?, ?, ?)`,
+          )
+          .run(memo, JSON.stringify(payload), now.toISOString());
+        const row = db
+          .prepare('SELECT * FROM director_drafts WHERE id = ?')
+          .get(info.lastInsertRowid) as DirectorDraftRow;
+        draft = {
+          id: row.id,
+          kind: row.kind,
+          status: row.status,
+          director_memo: row.director_memo,
+          channels: sanitized,
+          created_at: row.created_at,
+          applied_at: row.applied_at,
+        };
+      } catch {
+        // If optional channels array was invalid, still deliver the memo safely without saving a broken draft
+        draft = null;
+      }
     }
   }
 

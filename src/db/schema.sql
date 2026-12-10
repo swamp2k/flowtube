@@ -27,7 +27,8 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('director_review_enabled', 'false'),
     ('discord_webhook_url', ''),
     ('flowtube_public_url', ''),
-    ('director_last_review_at', '');
+    ('director_last_review_at', ''),
+    ('director_last_attempt_at', '');
 
 -- Imported YouTube subscriptions (polled via free RSS feeds)
 CREATE TABLE IF NOT EXISTS youtube_sources (

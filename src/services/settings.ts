@@ -24,6 +24,7 @@ export interface AppSettings {
   discord_webhook_url: string;
   flowtube_public_url: string;
   director_last_review_at: string;
+  director_last_attempt_at: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -46,6 +47,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   discord_webhook_url: '',
   flowtube_public_url: '',
   director_last_review_at: '',
+  director_last_attempt_at: '',
 };
 
 export function getSettings(db: DB): AppSettings {
@@ -114,6 +116,7 @@ export function getSettings(db: DB): AppSettings {
       .trim()
       .replace(/\/+$/, ''),
     director_last_review_at: map.get('director_last_review_at') ?? '',
+    director_last_attempt_at: map.get('director_last_attempt_at') ?? '',
   };
 }
 

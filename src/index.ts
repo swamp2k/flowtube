@@ -100,6 +100,7 @@ async function main(): Promise<void> {
     try {
       if (!isRatingsReviewDue(db)) return;
       const reviewRes = await runDirectorRatingsReview(db, {
+        scheduled: true,
         fallbackPublicUrl: config.hostUrl || `http://localhost:${config.port}`,
       });
       app.log.info({ ok: reviewRes.ok }, '14-day Director Ratings Review complete');

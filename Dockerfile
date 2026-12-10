@@ -25,6 +25,7 @@ WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    fonts-dejavu-core \
     python3 \
     curl \
     ca-certificates \
@@ -35,6 +36,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 ENV NODE_ENV=production \
     PORT=8484 \
+    TZ=Europe/Copenhagen \
     DB_PATH=/data/flowtube.db \
     CACHE_DIR=/tmp/flowtube-cache
 

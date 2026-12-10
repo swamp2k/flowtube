@@ -2,13 +2,15 @@ import fs from 'node:fs';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ServerResponse } from 'node:http';
-import type { DB, ScheduleSlotRow } from '../db/index.js';
+import type { DB, ScheduleSlotRow, TvChannelRow } from '../db/index.js';
 import { getCurrentSlot } from './scheduler.js';
 import { buildJellyfinStreamUrl } from './jellyfin.js';
 import { resolvePlexStreamUrl } from './plex.js';
 import { getSettings, type HwAccelMode } from './settings.js';
 
 const execFileAsync = promisify(execFile);
+
+export const DEFAULT_FONT_PATH = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
 
 export type ActiveHwAccel = 'nvenc' | 'vaapi' | 'cpu';
 
@@ -28,7 +30,30 @@ export interface StreamerDeps {
   resolvePlexUrl?: (ratingKey: string) => Promise<string | null>;
   gracePeriodMs?: number;
   hwCapabilities?: HwCapabilities;
+  fontPath?: string | null;
   logger?: { info: (msg: string) => void; warn: (msg: string) => void; error: (msg: string) => void };
+}
+
+/**
+ * Safely escape text for ffmpeg's drawtext filter (`\`, `:`, `'`, `%`) and truncate.
+ */
+export function escapeDrawtext(text: string, maxLen = 64): string {
+  const collapsed = text.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const truncated = collapsed.length > maxLen ? `${collapsed.slice(0, maxLen - 1)}…` : collapsed;
+  return truncated
+    .replace(/\\/g, '\\\\')
+    .replace(/:/g, '\\:')
+    .replace(/'/g, "\\'")
+    .replace(/%/g, '\\%');
+}
+
+/**
+ * Resolve a usable TrueType font file for drawtext overlays, or null if absent.
+ */
+export function resolveFontPath(override?: string | null): string | null {
+  if (override === null) return null;
+  const candidate = override ?? DEFAULT_FONT_PATH;
+  return fs.existsSync(candidate) ? candidate : null;
 }
 
 /**
@@ -146,21 +171,30 @@ export async function defaultResolveYoutubeUrl(videoId: string): Promise<Resolve
   return { urls };
 }
 
-/**
- * Build ffmpeg arguments for MPEG-TS output with fast pre-input seeking and HW acceleration.
- */
-export function buildFfmpegArgs(params: {
-  slot: ScheduleSlotRow | null;
-  seekOffsetSec: number;
-  remainingSec: number;
-  sourceUrls: string[];
-  hwAccel?: ActiveHwAccel;
+function buildCombinedVf(baseParts: string[], hwAccel: ActiveHwAccel): string {
+  const parts = [...baseParts];
+  if (hwAccel === 'vaapi') {
+    parts.push('format=nv12', 'hwupload');
+  } else {
+    parts.push('format=yuv420p');
+  }
+  return parts.join(',');
+}
+
+function buildCommonEncodeOutputArgs(params: {
+  hwAccel: ActiveHwAccel;
+  vfChain: string;
+  audioFilter?: string;
 }): string[] {
-  const { slot, seekOffsetSec, remainingSec, sourceUrls, hwAccel = 'cpu' } = params;
+  const { hwAccel, vfChain, audioFilter } = params;
 
   const videoEncoderArgs =
     hwAccel === 'nvenc'
       ? [
+          '-vf',
+          vfChain,
+          '-r',
+          '30',
           '-c:v',
           'h264_nvenc',
           '-preset',
@@ -183,7 +217,9 @@ export function buildFfmpegArgs(params: {
       : hwAccel === 'vaapi'
         ? [
             '-vf',
-            'format=nv12,hwupload',
+            vfChain,
+            '-r',
+            '30',
             '-c:v',
             'h264_vaapi',
             '-b:v',
@@ -196,6 +232,10 @@ export function buildFfmpegArgs(params: {
             '60',
           ]
         : [
+            '-vf',
+            vfChain,
+            '-r',
+            '30',
             '-c:v',
             'libx264',
             '-preset',
@@ -214,8 +254,8 @@ export function buildFfmpegArgs(params: {
             '60',
           ];
 
-  const commonOut = [
-    ...videoEncoderArgs,
+  const audioArgs = [
+    ...(audioFilter ? ['-af', audioFilter] : []),
     '-c:a',
     'aac',
     '-b:a',
@@ -224,6 +264,11 @@ export function buildFfmpegArgs(params: {
     '48000',
     '-ac',
     '2',
+  ];
+
+  return [
+    ...videoEncoderArgs,
+    ...audioArgs,
     '-f',
     'mpegts',
     '-mpegts_flags',
@@ -232,32 +277,169 @@ export function buildFfmpegArgs(params: {
     '0',
     'pipe:1',
   ];
+}
+
+/**
+ * Build ffmpeg arguments for a 5-second retro cable station ident bumper
+ * ("bumper-as-buffer") using the exact same 720p30 MPEG-TS broadcast spec.
+ */
+export function buildBumperFfmpegArgs(params: {
+  channelNumber: number;
+  channelName: string;
+  nextTitle: string;
+  durationSec?: number;
+  hwAccel?: ActiveHwAccel;
+  fontPath?: string | null;
+}): string[] {
+  const {
+    channelNumber,
+    channelName,
+    nextTitle,
+    durationSec = 5,
+    hwAccel = 'cpu',
+    fontPath,
+  } = params;
+
+  const resolvedFont = resolveFontPath(fontPath);
+  const preInputArgs = hwAccel === 'vaapi' ? ['-vaapi_device', '/dev/dri/renderD128'] : [];
+
+  const vfParts: string[] = [
+    'setsar=1',
+    // Subtle retro cable accent strip along the top edge
+    'drawbox=x=0:y=0:w=iw:h=10:color=0x0ea5e9@0.9:t=fill',
+  ];
+
+  if (resolvedFont) {
+    const escapedFont = escapeDrawtext(resolvedFont, 256);
+    const header = escapeDrawtext(`CH ${channelNumber} · ${channelName}`, 48);
+    const upNext = escapeDrawtext(`UP NEXT: ${nextTitle}`, 64);
+    vfParts.push(
+      `drawtext=fontfile='${escapedFont}':text='${header}':fontcolor=0x38bdf8:fontsize=42:x=(w-text_w)/2:y=(h-text_h)/2-36:box=1:boxcolor=black@0.45:boxborderw=14`,
+      `drawtext=fontfile='${escapedFont}':text='${upNext}':fontcolor=white:fontsize=28:x=(w-text_w)/2:y=(h-text_h)/2+30:box=1:boxcolor=black@0.45:boxborderw=12`,
+    );
+  }
+
+  const vfChain = buildCombinedVf(vfParts, hwAccel);
+  const fadeOutStart = Math.max(0.5, Number((durationSec - 0.8).toFixed(2)));
+  const chimeAudioFilter = `afade=t=in:d=0.4,afade=t=out:st=${fadeOutStart}:d=0.8`;
+
+  return [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-fflags',
+    '+genpts',
+    ...preInputArgs,
+    '-re',
+    '-f',
+    'lavfi',
+    '-i',
+    `color=c=0x0b1120:s=1280x720:r=30:d=${durationSec}`,
+    '-f',
+    'lavfi',
+    '-i',
+    `aevalsrc=0.05*(sin(2*PI*220*t)+sin(2*PI*330*t)):s=48000:c=stereo:d=${durationSec}`,
+    '-shortest',
+    ...buildCommonEncodeOutputArgs({
+      hwAccel,
+      vfChain,
+      audioFilter: chimeAudioFilter,
+    }),
+  ];
+}
+
+/**
+ * Build ffmpeg arguments for uniform 720p30 MPEG-TS output with fast pre-input seeking,
+ * real-time loudness normalization on program streams, and SMPTE bars on off-air/maintenance slates.
+ */
+export function buildFfmpegArgs(params: {
+  slot: ScheduleSlotRow | null;
+  seekOffsetSec: number;
+  remainingSec: number;
+  sourceUrls: string[];
+  hwAccel?: ActiveHwAccel;
+  channelName?: string;
+  fontPath?: string | null;
+}): string[] {
+  const {
+    slot,
+    seekOffsetSec,
+    remainingSec,
+    sourceUrls,
+    hwAccel = 'cpu',
+    channelName,
+    fontPath,
+  } = params;
 
   const preInputArgs = hwAccel === 'vaapi' ? ['-vaapi_device', '/dev/dri/renderD128'] : [];
 
-  // Maintenance or empty channel slate
+  // Maintenance, Off-Air, or empty channel standby -> 90s SMPTE HD color bars + silent audio
   if (!slot || slot.item_type === 'maintenance' || sourceUrls.length === 0) {
     const slateDuration = Math.max(10, Math.min(remainingSec || 60, 3600));
+    const resolvedFont = resolveFontPath(fontPath);
+    const vfParts: string[] = ['setsar=1'];
+
+    if (resolvedFont) {
+      const escapedFont = escapeDrawtext(resolvedFont, 256);
+      const primaryLabel =
+        slot?.external_id === 'off_air'
+          ? 'OFF AIR'
+          : slot?.item_type === 'maintenance'
+            ? 'DAILY MAINTENANCE'
+            : 'STANDBY';
+      const titleLine = escapeDrawtext(
+        channelName ? `${channelName} — ${primaryLabel}` : primaryLabel,
+        56,
+      );
+      const subLine = escapeDrawtext(
+        slot?.description || slot?.title || 'Broadcasting resumes shortly',
+        72,
+      );
+      vfParts.push(
+        `drawtext=fontfile='${escapedFont}':text='${titleLine}':fontcolor=white:fontsize=38:x=(w-text_w)/2:y=(h-text_h)/2-28:box=1:boxcolor=black@0.75:boxborderw=22`,
+        `drawtext=fontfile='${escapedFont}':text='${subLine}':fontcolor=0xe2e8f0:fontsize=24:x=(w-text_w)/2:y=(h-text_h)/2+34:box=1:boxcolor=black@0.75:boxborderw=14`,
+      );
+    }
+
+    const vfChain = buildCombinedVf(vfParts, hwAccel);
+
     return [
       '-hide_banner',
       '-loglevel',
       'error',
+      '-fflags',
+      '+genpts',
       ...preInputArgs,
       '-re',
       '-f',
       'lavfi',
       '-i',
-      `color=c=0x0f172a:s=1280x720:r=30:d=${slateDuration}`,
+      `smptehdbars=size=1280x720:rate=30:duration=${slateDuration}`,
       '-f',
       'lavfi',
       '-i',
       `anullsrc=r=48000:cl=stereo:d=${slateDuration}`,
       '-shortest',
-      ...commonOut,
+      ...buildCommonEncodeOutputArgs({
+        hwAccel,
+        vfChain,
+      }),
     ];
   }
 
-  const args: string[] = ['-hide_banner', '-loglevel', 'error', ...preInputArgs, '-re'];
+  // Real program stream (youtube, plex_movie, jellyfin_movie):
+  // Uniform 1280x720@30fps SAR 1:1 + single-pass dynaudnorm audio leveling
+  const programVfChain = buildCombinedVf(
+    [
+      'scale=1280:720:force_original_aspect_ratio=decrease',
+      'pad=1280:720:(ow-iw)/2:(oh-ih)/2',
+      'setsar=1',
+      'fps=30',
+    ],
+    hwAccel,
+  );
+
+  const args: string[] = ['-hide_banner', '-loglevel', 'error', '-fflags', '+genpts', ...preInputArgs, '-re'];
   const seekStr = String(Math.max(0, Math.floor(seekOffsetSec)));
 
   if (sourceUrls.length >= 2) {
@@ -307,7 +489,13 @@ export function buildFfmpegArgs(params: {
     args.push('-t', String(Math.ceil(remainingSec + 2)));
   }
 
-  args.push(...commonOut);
+  args.push(
+    ...buildCommonEncodeOutputArgs({
+      hwAccel,
+      vfChain: programVfChain,
+      audioFilter: 'dynaudnorm=f=150:g=15',
+    }),
+  );
   return args;
 }
 
@@ -336,6 +524,11 @@ export function recordTuneEvent(
   return { durationSec, isSurfFlip };
 }
 
+interface PrefetchedSlot {
+  slotId: number;
+  urlsPromise: Promise<string[]>;
+}
+
 class ChannelStreamSession {
   readonly channelId: number;
   private readonly db: DB;
@@ -343,6 +536,7 @@ class ChannelStreamSession {
   private readonly resolvePlexUrl: (ratingKey: string) => Promise<string | null>;
   private readonly getActiveHwAccel: () => ActiveHwAccel;
   private readonly gracePeriodMs: number;
+  private readonly fontPath?: string | null;
   private readonly logger: NonNullable<StreamerDeps['logger']>;
   private readonly onEmpty: (channelId: number) => void;
 
@@ -351,6 +545,9 @@ class ChannelStreamSession {
   private graceTimer: NodeJS.Timeout | null = null;
   private stopped = false;
   private starting = false;
+  private lastSegmentWasBumper = false;
+  private lastSegmentWasProgram = false;
+  private prefetchedSlot: PrefetchedSlot | null = null;
 
   constructor(
     channelId: number,
@@ -365,6 +562,7 @@ class ChannelStreamSession {
     this.resolvePlexUrl = deps.resolvePlexUrl ?? ((key) => resolvePlexStreamUrl(db, key));
     this.getActiveHwAccel = getActiveHwAccel;
     this.gracePeriodMs = deps.gracePeriodMs ?? 5000;
+    this.fontPath = deps.fontPath;
     this.logger = deps.logger ?? {
       info: (m) => console.log(`[streamer] ${m}`),
       warn: (m) => console.warn(`[streamer] ${m}`),
@@ -408,9 +606,155 @@ class ChannelStreamSession {
     res.on('close', cleanup);
     res.on('error', cleanup);
 
+    // Initial tune-in goes straight into the airing program (no bumper) for snappy surfing
     if (!this.ffmpeg && !this.starting && !this.stopped) {
       void this.playNextSegment();
     }
+  }
+
+  private getChannelMeta(): { channelNumber: number; channelName: string } {
+    const ch = this.db
+      .prepare('SELECT channel_number, name FROM tv_channels WHERE id = ?')
+      .get(this.channelId) as Pick<TvChannelRow, 'channel_number' | 'name'> | undefined;
+    return {
+      channelNumber: ch?.channel_number ?? this.channelId,
+      channelName: ch?.name ?? `Channel ${this.channelId}`,
+    };
+  }
+
+  private async resolveSlotUrls(slot: ScheduleSlotRow): Promise<string[]> {
+    if (slot.item_type === 'youtube') {
+      try {
+        const resolved = await this.resolveYoutubeUrl(slot.external_id);
+        this.db
+          .prepare('UPDATE videos SET last_aired_at = CURRENT_TIMESTAMP WHERE yt_video_id = ?')
+          .run(slot.external_id);
+        return resolved.urls;
+      } catch (err) {
+        this.logger.warn(
+          `Channel ${this.channelId}: failed to resolve YouTube ${slot.external_id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return [];
+      }
+    }
+    if (slot.item_type === 'jellyfin_movie') {
+      const jfUrl = buildJellyfinStreamUrl(this.db, slot.external_id);
+      if (!jfUrl) {
+        this.logger.warn(`Channel ${this.channelId}: Jellyfin URL/API key missing for ${slot.external_id}`);
+        return [];
+      }
+      return [jfUrl];
+    }
+    if (slot.item_type === 'plex_movie') {
+      const plexUrl = await this.resolvePlexUrl(slot.external_id);
+      if (!plexUrl) {
+        this.logger.warn(`Channel ${this.channelId}: Plex stream resolution failed for ${slot.external_id}`);
+        return [];
+      }
+      return [plexUrl];
+    }
+    return [];
+  }
+
+  private spawnSegmentProcess(params: {
+    args: string[];
+    hwAccel: ActiveHwAccel;
+    isBumper: boolean;
+    isProgram: boolean;
+    onQuickHwFailure: () => void;
+    onComplete: (code: number | null, signal: NodeJS.Signals | null) => void;
+  }): void {
+    const { args, hwAccel, isBumper, isProgram, onQuickHwFailure, onComplete } = params;
+    const startedAt = Date.now();
+    this.lastSegmentWasBumper = isBumper;
+    this.lastSegmentWasProgram = isProgram;
+
+    const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    this.ffmpeg = child;
+    this.starting = false;
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      for (const viewer of this.viewers.keys()) {
+        if (!viewer.writableEnded && !viewer.destroyed) {
+          viewer.write(chunk);
+        }
+      }
+    });
+
+    child.stderr.on('data', (data: Buffer) => {
+      const msg = data.toString().trim();
+      if (msg) this.logger.warn(`ffmpeg[ch${this.channelId}]: ${msg.slice(0, 300)}`);
+    });
+
+    child.on('exit', (code, signal) => {
+      if (this.ffmpeg === child) {
+        this.ffmpeg = null;
+      }
+      if (this.stopped || this.viewers.size === 0) return;
+
+      const ranMs = Date.now() - startedAt;
+      const quickHwFailure = code !== 0 && hwAccel !== 'cpu' && ranMs < 5000;
+      if (quickHwFailure) {
+        this.logger.warn(
+          `Channel ${this.channelId}: ${hwAccel} exited quickly (code=${code}); retrying segment on CPU`,
+        );
+        setTimeout(() => {
+          if (!this.stopped && this.viewers.size > 0 && !this.ffmpeg && !this.starting) {
+            onQuickHwFailure();
+          }
+        }, 250);
+        return;
+      }
+
+      onComplete(code, signal);
+    });
+
+    child.on('error', (err) => {
+      this.logger.error(`Channel ${this.channelId}: ffmpeg spawn error: ${err.message}`);
+      if (this.ffmpeg === child) this.ffmpeg = null;
+    });
+  }
+
+  private playBumperSegment(upcomingSlot: ScheduleSlotRow, forceCpuFallback = false): void {
+    if (this.stopped || this.viewers.size === 0) return;
+    this.starting = true;
+
+    const { channelNumber, channelName } = this.getChannelMeta();
+    const hwAccel: ActiveHwAccel = forceCpuFallback ? 'cpu' : this.getActiveHwAccel();
+
+    // Start pre-resolving the upcoming slot's URL in parallel while the 5s ident plays
+    if (!forceCpuFallback) {
+      this.prefetchedSlot = {
+        slotId: upcomingSlot.id,
+        urlsPromise: this.resolveSlotUrls(upcomingSlot),
+      };
+    }
+
+    const args = buildBumperFfmpegArgs({
+      channelNumber,
+      channelName,
+      nextTitle: upcomingSlot.title,
+      durationSec: 5,
+      hwAccel,
+      fontPath: this.fontPath,
+    });
+
+    this.logger.info(
+      `Channel ${this.channelId}: playing 5s ident bumper ("UP NEXT: ${upcomingSlot.title}") hw=${hwAccel}`,
+    );
+
+    this.spawnSegmentProcess({
+      args,
+      hwAccel,
+      isBumper: true,
+      isProgram: false,
+      onQuickHwFailure: () => this.playBumperSegment(upcomingSlot, true),
+      onComplete: () => {
+        if (!this.stopped && this.viewers.size > 0 && !this.ffmpeg && !this.starting) {
+          void this.playNextSegment();
+        }
+      },
+    });
   }
 
   private async playNextSegment(forceCpuFallback = false): Promise<void> {
@@ -420,10 +764,14 @@ class ChannelStreamSession {
     try {
       const now = new Date();
       const slot = getCurrentSlot(this.db, this.channelId, now);
+      const { channelName } = this.getChannelMeta();
 
       let seekOffsetSec = 0;
       let remainingSec = 60;
       let sourceUrls: string[] = [];
+
+      const prefetched = this.prefetchedSlot;
+      this.prefetchedSlot = null;
 
       if (slot) {
         const startMs = new Date(slot.start_time).getTime();
@@ -431,33 +779,13 @@ class ChannelStreamSession {
         seekOffsetSec = Math.max(0, Math.floor((now.getTime() - startMs) / 1000));
         remainingSec = Math.max(5, Math.ceil((endMs - now.getTime()) / 1000));
 
-        if (slot.item_type === 'youtube') {
-          try {
-            const resolved = await this.resolveYoutubeUrl(slot.external_id);
-            sourceUrls = resolved.urls;
-            this.db
-              .prepare('UPDATE videos SET last_aired_at = CURRENT_TIMESTAMP WHERE yt_video_id = ?')
-              .run(slot.external_id);
-          } catch (err) {
-            this.logger.warn(
-              `Channel ${this.channelId}: failed to resolve YouTube ${slot.external_id}: ${err instanceof Error ? err.message : String(err)}`,
-            );
-            remainingSec = 15;
-          }
-        } else if (slot.item_type === 'jellyfin_movie') {
-          const jfUrl = buildJellyfinStreamUrl(this.db, slot.external_id);
-          if (jfUrl) {
-            sourceUrls = [jfUrl];
+        if (slot.item_type !== 'maintenance') {
+          if (prefetched && prefetched.slotId === slot.id) {
+            sourceUrls = await prefetched.urlsPromise;
           } else {
-            this.logger.warn(`Channel ${this.channelId}: Jellyfin URL/API key missing for ${slot.external_id}`);
-            remainingSec = 15;
+            sourceUrls = await this.resolveSlotUrls(slot);
           }
-        } else if (slot.item_type === 'plex_movie') {
-          const plexUrl = await this.resolvePlexUrl(slot.external_id);
-          if (plexUrl) {
-            sourceUrls = [plexUrl];
-          } else {
-            this.logger.warn(`Channel ${this.channelId}: Plex stream resolution failed for ${slot.external_id}`);
+          if (sourceUrls.length === 0) {
             remainingSec = 15;
           }
         }
@@ -468,47 +796,46 @@ class ChannelStreamSession {
         return;
       }
 
+      // Recalculate seekOffset/remainingSec against fresh wall-clock after async URL resolution
+      if (slot && sourceUrls.length > 0) {
+        const freshNow = Date.now();
+        const startMs = new Date(slot.start_time).getTime();
+        const endMs = new Date(slot.end_time).getTime();
+        seekOffsetSec = Math.max(0, Math.floor((freshNow - startMs) / 1000));
+        remainingSec = Math.max(5, Math.ceil((endMs - freshNow) / 1000));
+      }
+
       const hwAccel: ActiveHwAccel = forceCpuFallback ? 'cpu' : this.getActiveHwAccel();
-      const args = buildFfmpegArgs({ slot, seekOffsetSec, remainingSec, sourceUrls, hwAccel });
-      const startedAt = Date.now();
+      const isProgram = Boolean(slot && slot.item_type !== 'maintenance' && sourceUrls.length > 0);
+      const args = buildFfmpegArgs({
+        slot,
+        seekOffsetSec,
+        remainingSec,
+        sourceUrls,
+        hwAccel,
+        channelName,
+        fontPath: this.fontPath,
+      });
+
       this.logger.info(
         `Channel ${this.channelId}: starting segment "${slot?.title ?? 'Standby Slate'}" hw=${hwAccel} seek=${seekOffsetSec}s rem=${remainingSec}s`,
       );
 
-      const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-      this.ffmpeg = child;
-      this.starting = false;
-
-      child.stdout.on('data', (chunk: Buffer) => {
-        for (const viewer of this.viewers.keys()) {
-          if (!viewer.writableEnded && !viewer.destroyed) {
-            viewer.write(chunk);
-          }
-        }
-      });
-
-      child.stderr.on('data', (data: Buffer) => {
-        const msg = data.toString().trim();
-        if (msg) this.logger.warn(`ffmpeg[ch${this.channelId}]: ${msg.slice(0, 300)}`);
-      });
-
-      child.on('exit', (code, signal) => {
-        if (this.ffmpeg === child) {
-          this.ffmpeg = null;
-        }
-        if (!this.stopped && this.viewers.size > 0) {
-          const ranMs = Date.now() - startedAt;
-          const quickHwFailure = code !== 0 && hwAccel !== 'cpu' && ranMs < 5000;
-          if (quickHwFailure) {
-            this.logger.warn(
-              `Channel ${this.channelId}: ${hwAccel} exited quickly (code=${code}); retrying segment on CPU`,
-            );
-            setTimeout(() => {
-              if (!this.stopped && this.viewers.size > 0 && !this.ffmpeg && !this.starting) {
-                void this.playNextSegment(true);
-              }
-            }, 250);
-            return;
+      this.spawnSegmentProcess({
+        args,
+        hwAccel,
+        isBumper: false,
+        isProgram,
+        onQuickHwFailure: () => void this.playNextSegment(true),
+        onComplete: (code, signal) => {
+          // Insert a 5-second station ident bumper between consecutive real program segments
+          if (code === 0 && this.lastSegmentWasProgram && !this.lastSegmentWasBumper) {
+            const lookahead = new Date(Date.now() + 5000);
+            const upcoming = getCurrentSlot(this.db, this.channelId, lookahead);
+            if (upcoming && upcoming.item_type !== 'maintenance') {
+              this.playBumperSegment(upcoming);
+              return;
+            }
           }
 
           const delay = code === 0 ? 150 : 2000;
@@ -520,12 +847,7 @@ class ChannelStreamSession {
               void this.playNextSegment();
             }
           }, delay);
-        }
-      });
-
-      child.on('error', (err) => {
-        this.logger.error(`Channel ${this.channelId}: ffmpeg spawn error: ${err.message}`);
-        if (this.ffmpeg === child) this.ffmpeg = null;
+        },
       });
     } catch (err) {
       this.starting = false;
@@ -537,6 +859,7 @@ class ChannelStreamSession {
 
   stop(): void {
     this.stopped = true;
+    this.prefetchedSlot = null;
     if (this.graceTimer) {
       clearTimeout(this.graceTimer);
       this.graceTimer = null;

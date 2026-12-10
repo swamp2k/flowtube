@@ -1,6 +1,15 @@
+import { EventEmitter } from 'node:events';
+import type { ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { buildServer } from '../src/index.js';
-import { buildFfmpegArgs, resolveEffectiveHwAccel } from '../src/services/streamer.js';
+import { openDatabase } from '../src/db/index.js';
+import {
+  buildBumperFfmpegArgs,
+  buildFfmpegArgs,
+  escapeDrawtext,
+  resolveEffectiveHwAccel,
+  StreamManager,
+} from '../src/services/streamer.js';
 
 describe('Tuner, HDHomeRun, and REST API endpoints', () => {
   it('serves M3U, XMLTV, HDHomeRun discovery/lineup, and CRUD API', async () => {
@@ -114,5 +123,129 @@ describe('Tuner, HDHomeRun, and REST API endpoints', () => {
     });
     expect(args).toContain('h264_nvenc');
     expect(args).not.toContain('libx264');
+  });
+
+  it('normalizes program streams to 720p30 + dynaudnorm with a single -vf for VAAPI and uses SMPTE bars on off-air slates', () => {
+    const programSlot = {
+      id: 1,
+      tv_channel_id: 1,
+      item_type: 'youtube' as const,
+      external_id: 'abc123',
+      title: 'Test Show',
+      description: null,
+      thumbnail_url: null,
+      start_time: '2026-10-01T10:00:00.000Z',
+      end_time: '2026-10-01T10:15:00.000Z',
+      duration_sec: 900,
+    };
+
+    const vaapiArgs = buildFfmpegArgs({
+      slot: programSlot,
+      seekOffsetSec: 30,
+      remainingSec: 870,
+      sourceUrls: ['https://video.example/v.mp4'],
+      hwAccel: 'vaapi',
+    });
+
+    // Exactly ONE -vf flag containing both 720p30 normalization and VAAPI hwupload
+    const vfIndices = vaapiArgs.reduce<number[]>((acc, v, i) => (v === '-vf' ? [...acc, i] : acc), []);
+    expect(vfIndices).toHaveLength(1);
+    const vfVal = vaapiArgs[vfIndices[0] + 1];
+    expect(vfVal).toContain('scale=1280:720:force_original_aspect_ratio=decrease');
+    expect(vfVal).toContain('pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30');
+    expect(vfVal).toContain('format=nv12,hwupload');
+    expect(vaapiArgs).toContain('-fflags');
+    expect(vaapiArgs).toContain('+genpts');
+    expect(vaapiArgs).toContain('dynaudnorm=f=150:g=15');
+
+    // Maintenance / Off-Air slate uses SMPTE HD color bars + silent audio, NO dynaudnorm
+    const slateArgs = buildFfmpegArgs({
+      slot: {
+        ...programSlot,
+        item_type: 'maintenance',
+        external_id: 'off_air',
+        title: 'Talkshow — Off Air',
+        description: 'Returns on air at 20:00.',
+      },
+      seekOffsetSec: 0,
+      remainingSec: 120,
+      sourceUrls: [],
+      hwAccel: 'cpu',
+      channelName: 'Talkshow',
+      fontPath: '/nonexistent/font.ttf',
+    });
+    expect(slateArgs.some((a) => a.startsWith('smptehdbars=size=1280x720:rate=30:duration='))).toBe(true);
+    expect(slateArgs.some((a) => a.startsWith('anullsrc=r=48000:cl=stereo:d='))).toBe(true);
+    expect(slateArgs.join(' ')).not.toContain('dynaudnorm');
+    expect(slateArgs.join(' ')).not.toContain('drawtext');
+  });
+
+  it('builds 5-second station ident bumper args across CPU/NVENC/VAAPI and degrades cleanly without a font', () => {
+    for (const hwAccel of ['cpu', 'nvenc', 'vaapi'] as const) {
+      const args = buildBumperFfmpegArgs({
+        channelNumber: 101,
+        channelName: 'Tech: Pulse',
+        nextTitle: "100% Real 'Review' \\ Part 2",
+        hwAccel,
+        fontPath: null,
+      });
+      const vfIndices = args.reduce<number[]>((acc, v, i) => (v === '-vf' ? [...acc, i] : acc), []);
+      expect(vfIndices).toHaveLength(1);
+      expect(args.join(' ')).toContain('aevalsrc=0.05*(sin(2*PI*220*t)+sin(2*PI*330*t)):s=48000:c=stereo:d=5');
+      expect(args.join(' ')).toContain('afade=t=in:d=0.4,afade=t=out:st=4.2:d=0.8');
+      expect(args.join(' ')).not.toContain('dynaudnorm');
+      expect(args.join(' ')).not.toContain('drawtext');
+      expect(args).toContain('mpegts');
+      if (hwAccel === 'nvenc') expect(args).toContain('h264_nvenc');
+      if (hwAccel === 'vaapi') {
+        expect(args).toContain('h264_vaapi');
+        expect(args[vfIndices[0] + 1]).toContain('format=nv12,hwupload');
+      }
+      if (hwAccel === 'cpu') expect(args).toContain('libx264');
+    }
+
+    expect(escapeDrawtext("100% Tech: 'Live' \\ Now")).toBe("100\\% Tech\\: \\'Live\\' \\\\ Now");
+  });
+
+  it('does not play a bumper on initial viewer tune-in (resolves current program directly)', async () => {
+    const db = openDatabase(':memory:');
+    db.prepare("INSERT INTO tv_channels (channel_number, name) VALUES (101, 'Tech')").run();
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO schedule_slots (tv_channel_id, item_type, external_id, title, start_time, end_time, duration_sec)
+       VALUES (1, 'youtube', 'initVid01', 'Initial Show', ?, ?, 600)`,
+    ).run(new Date(now - 30_000).toISOString(), new Date(now + 570_000).toISOString());
+
+    const resolvedIds: string[] = [];
+    const streamer = new StreamManager(db, {
+      gracePeriodMs: 10,
+      hwCapabilities: { nvenc: false, vaapi: false, gpuName: null },
+      resolveYoutubeUrl: async (videoId) => {
+        resolvedIds.push(videoId);
+        // Reject quickly so ffmpeg doesn't need to be installed in the local test container
+        throw new Error('stop-after-resolve-check');
+      },
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
+    });
+
+    const fakeRes = new EventEmitter() as unknown as ServerResponse & {
+      writableEnded: boolean;
+      destroyed: boolean;
+      end: () => void;
+      write: () => boolean;
+    };
+    fakeRes.writableEnded = false;
+    fakeRes.destroyed = false;
+    fakeRes.write = () => true;
+    fakeRes.end = () => {
+      fakeRes.writableEnded = true;
+    };
+
+    streamer.attachViewer(1, fakeRes);
+    await new Promise((r) => setTimeout(r, 25));
+
+    expect(resolvedIds).toEqual(['initVid01']);
+    streamer.stopAll();
+    db.close();
   });
 });

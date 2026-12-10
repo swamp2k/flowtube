@@ -215,11 +215,15 @@ describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => 
       ],
     };
 
-    // Case A: Webhook returns HTTP 500 -> director_last_review_at MUST NOT advance
+    // Case A: Scheduled review where webhook returns HTTP 500 ->
+    // director_last_review_at MUST NOT advance, 6h retry backoff applies,
+    // and scheduled retry at +6h reuses the existing pending draft without calling LLM twice.
     const oldReviewAt = '2026-11-20T00:00:00.000Z';
-    updateSettings(db, { director_last_review_at: oldReviewAt });
+    updateSettings(db, { director_last_review_at: oldReviewAt, director_last_attempt_at: '' });
+    let llmCallCount = 0;
     const failingWebhookFetch = (async (url: string) => {
       if (url.includes('/chat/completions')) {
+        llmCallCount++;
         return { ok: true, status: 200, json: async () => llmSuccessPayload };
       }
       if (url.includes('discord.com/api/webhooks')) {
@@ -228,18 +232,31 @@ describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => 
       return { ok: false, status: 404 };
     }) as unknown as typeof fetch;
 
-    const failedWhRes = await runDirectorRatingsReview(db, { now, fetchFn: failingWebhookFetch });
+    const failedWhRes = await runDirectorRatingsReview(db, {
+      now,
+      scheduled: true,
+      fetchFn: failingWebhookFetch,
+    });
     expect(failedWhRes.ok).toBe(true);
     if (!failedWhRes.ok) throw new Error('expected ok');
     expect(failedWhRes.webhookSent).toBe(false);
+    expect(llmCallCount).toBe(1);
     expect(getSettings(db).director_last_review_at).toBe(oldReviewAt);
-    expect(isRatingsReviewDue(db, now)).toBe(true); // still due for retry!
+    expect(listDirectorDrafts(db)).toHaveLength(1);
 
-    // Case B: Webhook succeeds -> delivers Sweeps Awards embed & advances director_last_review_at
+    // 6-hour retry backoff: NOT due at +1h, DUE at +6h
+    const oneHourLater = new Date(now.getTime() + 1 * 3600 * 1000);
+    const sixHoursLater = new Date(now.getTime() + 6 * 3600 * 1000);
+    expect(isRatingsReviewDue(db, oneHourLater)).toBe(false);
+    expect(isRatingsReviewDue(db, sixHoursLater)).toBe(true);
+
+    // Case B: Scheduled retry at +6h succeeds -> reuses existing pending draft (NO 2nd LLM call, NO duplicate draft!),
+    // delivers Sweeps Awards embed & advances director_last_review_at
     let capturedWebhookUrl = '';
     let capturedWebhookPayload: DiscordWebhookPayload | null = null;
     const okFetch = (async (url: string, init?: RequestInit) => {
       if (url.includes('/chat/completions')) {
+        llmCallCount++;
         return { ok: true, status: 200, json: async () => llmSuccessPayload };
       }
       if (url.includes('discord.com/api/webhooks')) {
@@ -250,9 +267,18 @@ describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => 
       return { ok: false, status: 404 };
     }) as unknown as typeof fetch;
 
-    const result = await runDirectorRatingsReview(db, { now, fetchFn: okFetch });
+    const result = await runDirectorRatingsReview(db, {
+      now: sixHoursLater,
+      scheduled: true,
+      fetchFn: okFetch,
+    });
     expect(result.ok).toBe(true);
     if (!result.ok) throw new Error('expected ok');
+
+    // LLM was NOT called a second time and NO duplicate draft was created!
+    expect(llmCallCount).toBe(1);
+    expect(listDirectorDrafts(db)).toHaveLength(1);
+    expect(result.draft!.id).toBe(failedWhRes.draft!.id);
 
     expect(result.webhookSent).toBe(true);
     expect(result.webhookStatus).toBe(204);
@@ -280,8 +306,8 @@ describe('Milestone 4: 14-Day Director Ratings Memo via Discord Webhook', () => 
     expect((await app.inject({ method: 'GET', url: '/epg.xml' })).body).toBe(epgBefore);
 
     // 14-day schedule gate: NOT due 5 days later, DUE 14 days later
-    const fiveDaysLater = new Date(now.getTime() + 5 * 86400 * 1000);
-    const fourteenDaysLater = new Date(now.getTime() + 14 * 86400 * 1000);
+    const fiveDaysLater = new Date(sixHoursLater.getTime() + 5 * 86400 * 1000);
+    const fourteenDaysLater = new Date(sixHoursLater.getTime() + 14 * 86400 * 1000);
     expect(isRatingsReviewDue(db, fiveDaysLater)).toBe(false);
     expect(isRatingsReviewDue(db, fourteenDaysLater)).toBe(true);
 
