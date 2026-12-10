@@ -538,14 +538,110 @@ export function upsertSources(db: DB, sources: ParsedChannelInput[]): { added: n
   return { added, total: sources.length };
 }
 
+const DORMANT_DAYS = 180;
+const DORMANT_BACKOFF_DAYS = 7;
+
 /**
- * Poll a single YouTube source's RSS feed, fetch durations & RYD scores for new videos.
+ * Reliable YouTube Shorts detector:
+ * 1. HTTP HEAD on https://www.youtube.com/shorts/<videoId> with redirect:'manual'
+ *    (200 = Short, 303/302/301 = regular video).
+ * 2. Fallback to duration <= 60s (or <= 62s with #shorts tag) if HEAD fails.
+ */
+export async function isYoutubeShort(
+  videoId: string,
+  durationSec: number,
+  title = '',
+  fetchFn: typeof fetch = fetch,
+): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetchFn(`https://www.youtube.com/shorts/${encodeURIComponent(videoId)}`, {
+      method: 'HEAD',
+      redirect: 'manual',
+      signal: controller.signal,
+      headers: YT_HEADERS,
+    });
+    clearTimeout(timer);
+    if (res.status === 200) return true;
+    if (res.status === 303 || res.status === 302 || res.status === 301) return false;
+  } catch {
+    // fall through to duration heuristic
+  }
+
+  if (durationSec > 0 && durationSec <= 60) return true;
+  if (durationSec > 0 && durationSec <= 62 && /#shorts\b/i.test(title)) return true;
+  return false;
+}
+
+/**
+ * Recompute uploads_per_month, avg_duration_sec, last_upload_at, and is_dormant (>180d)
+ * for a YouTube subscription source.
+ */
+export function updateSourceHygieneMetrics(
+  db: DB,
+  sourceId: number,
+  rssEntries: RssVideoEntry[] = [],
+  now: Date = new Date(),
+): { uploadsPerMonth: number; avgDurationSec: number; lastUploadAt: string | null; isDormant: boolean } {
+  const cachedVideos = db
+    .prepare('SELECT duration_sec, published_at FROM videos WHERE youtube_source_id = ?')
+    .all(sourceId) as Array<{ duration_sec: number; published_at: string }>;
+
+  const allPublishedMs: number[] = [];
+  for (const v of cachedVideos) {
+    const ms = new Date(v.published_at).getTime();
+    if (Number.isFinite(ms)) allPublishedMs.push(ms);
+  }
+  for (const e of rssEntries) {
+    const ms = new Date(e.publishedAt).getTime();
+    if (Number.isFinite(ms)) allPublishedMs.push(ms);
+  }
+
+  // Deduplicate timestamps approximately (RSS + cached overlap) by using cached + any newer RSS
+  const uniqueDates = new Set<string>();
+  for (const v of cachedVideos) uniqueDates.add(new Date(v.published_at).toISOString());
+  for (const e of rssEntries) uniqueDates.add(new Date(e.publishedAt).toISOString());
+
+  const nowMs = now.getTime();
+  const ninetyDaysAgoMs = nowMs - 90 * 86400 * 1000;
+  let countLast90d = 0;
+  let newestMs = 0;
+
+  for (const iso of uniqueDates) {
+    const ms = new Date(iso).getTime();
+    if (!Number.isFinite(ms)) continue;
+    if (ms > newestMs) newestMs = ms;
+    if (ms >= ninetyDaysAgoMs && ms <= nowMs + 86400 * 1000) countLast90d++;
+  }
+
+  const uploadsPerMonth = Math.round((countLast90d / 3) * 10) / 10;
+  const avgDurationSec =
+    cachedVideos.length > 0
+      ? Math.round(cachedVideos.reduce((acc, v) => acc + v.duration_sec, 0) / cachedVideos.length)
+      : 0;
+  const lastUploadAt = newestMs > 0 ? new Date(newestMs).toISOString() : null;
+  const isDormant = newestMs > 0 ? nowMs - newestMs > DORMANT_DAYS * 86400 * 1000 : false;
+
+  db.prepare(
+    `UPDATE youtube_sources
+     SET uploads_per_month = ?, avg_duration_sec = ?, last_upload_at = ?, is_dormant = ?
+     WHERE id = ?`,
+  ).run(uploadsPerMonth, avgDurationSec, lastUploadAt, isDormant ? 1 : 0, sourceId);
+
+  return { uploadsPerMonth, avgDurationSec, lastUploadAt, isDormant };
+}
+
+/**
+ * Poll a single YouTube source's RSS feed, filter out Shorts, fetch durations & RYD scores,
+ * and update subscription hygiene metrics.
  */
 export async function pollSource(
   db: DB,
   source: YoutubeSourceRow,
   fetchFn: typeof fetch = fetch,
-): Promise<{ fetched: number; added: number }> {
+  now: Date = new Date(),
+): Promise<{ fetched: number; added: number; skippedShorts: number }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   const res = await fetchFn(source.rss_url, {
@@ -564,11 +660,12 @@ export async function pollSource(
   }
 
   let added = 0;
+  let skippedShorts = 0;
   const existingStmt = db.prepare('SELECT yt_video_id FROM videos WHERE yt_video_id = ?');
   const insertVideo = db.prepare(
     `INSERT OR REPLACE INTO videos
-      (yt_video_id, youtube_source_id, title, description, thumbnail_url, duration_sec, published_at, ryd_ratio, like_view_ratio, bouncer_status, last_aired_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT last_aired_at FROM videos WHERE yt_video_id = ?), NULL))`,
+      (yt_video_id, youtube_source_id, title, epg_title, description, thumbnail_url, duration_sec, published_at, ryd_ratio, like_view_ratio, bouncer_status, last_aired_at)
+     VALUES (?, ?, ?, COALESCE((SELECT epg_title FROM videos WHERE yt_video_id = ?), NULL), ?, ?, ?, ?, ?, ?, ?, COALESCE((SELECT last_aired_at FROM videos WHERE yt_video_id = ?), NULL))`,
   );
 
   for (const entry of entries) {
@@ -578,11 +675,19 @@ export async function pollSource(
     const { durationSec, isLive } = await fetchVideoDurationSec(entry.ytVideoId, fetchFn);
     if (isLive || durationSec <= 0) continue; // skip live streams / premieres
 
+    // Drop YouTube Shorts at ingest so they never enter the EPG
+    const short = await isYoutubeShort(entry.ytVideoId, durationSec, entry.title, fetchFn);
+    if (short) {
+      skippedShorts++;
+      continue;
+    }
+
     const score = await scoreVideo(db, entry.ytVideoId, null, fetchFn);
     insertVideo.run(
       entry.ytVideoId,
       source.id,
       entry.title,
+      entry.ytVideoId,
       entry.description,
       entry.thumbnailUrl,
       durationSec,
@@ -595,33 +700,53 @@ export async function pollSource(
     added++;
   }
 
-  db.prepare('UPDATE youtube_sources SET last_polled_at = CURRENT_TIMESTAMP WHERE id = ?').run(source.id);
-  return { fetched: entries.length, added };
+  updateSourceHygieneMetrics(db, source.id, entries, now);
+  db.prepare('UPDATE youtube_sources SET last_polled_at = ? WHERE id = ?').run(
+    now.toISOString(),
+    source.id,
+  );
+  return { fetched: entries.length, added, skippedShorts };
 }
 
 /**
- * Poll all enabled YouTube sources sequentially (gentle on YouTube & RYD API).
+ * Poll all enabled YouTube sources sequentially (backing off dormant >180d feeds to weekly).
  */
 export async function pollAllSources(
   db: DB,
   fetchFn: typeof fetch = fetch,
-): Promise<{ polled: number; added: number; errors: string[] }> {
+  options: { force?: boolean; now?: Date } = {},
+): Promise<{ polled: number; added: number; skippedShorts: number; skippedDormant: number; errors: string[] }> {
+  const now = options.now ?? new Date();
   const sources = db
     .prepare('SELECT * FROM youtube_sources WHERE enabled = 1')
     .all() as YoutubeSourceRow[];
 
   let polled = 0;
   let added = 0;
+  let skippedShorts = 0;
+  let skippedDormant = 0;
   const errors: string[] = [];
 
   for (const source of sources) {
+    // Back off dormant feeds (>180d without uploads) so we don't poll dead feeds daily
+    if (!options.force && source.is_dormant && source.last_polled_at) {
+      const lastPollMs = new Date(
+        source.last_polled_at.endsWith('Z') ? source.last_polled_at : `${source.last_polled_at}Z`,
+      ).getTime();
+      if (Number.isFinite(lastPollMs) && now.getTime() - lastPollMs < DORMANT_BACKOFF_DAYS * 86400 * 1000) {
+        skippedDormant++;
+        continue;
+      }
+    }
+
     try {
-      const res = await pollSource(db, source, fetchFn);
+      const res = await pollSource(db, source, fetchFn, now);
       polled++;
       added += res.added;
+      skippedShorts += res.skippedShorts;
     } catch (err) {
       errors.push(err instanceof Error ? err.message : String(err));
     }
   }
-  return { polled, added, errors };
+  return { polled, added, skippedShorts, skippedDormant, errors };
 }

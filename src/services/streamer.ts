@@ -311,6 +311,31 @@ export function buildFfmpegArgs(params: {
   return args;
 }
 
+export const SURF_FLIP_THRESHOLD_SEC = 15;
+
+/**
+ * Record a viewer's lazy-tune session into `tune_events`.
+ * Channel-surf flips under 15s are flagged with `is_surf_flip = 1` so watch-time stats aren't polluted.
+ */
+export function recordTuneEvent(
+  db: DB,
+  channelId: number,
+  startedAt: Date,
+  endedAt: Date = new Date(),
+): { durationSec: number; isSurfFlip: boolean } {
+  const durationSec = Math.max(0, Math.round((endedAt.getTime() - startedAt.getTime()) / 1000));
+  const isSurfFlip = durationSec < SURF_FLIP_THRESHOLD_SEC;
+  try {
+    db.prepare(
+      `INSERT INTO tune_events (tv_channel_id, started_at, ended_at, duration_sec, is_surf_flip)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run(channelId, startedAt.toISOString(), endedAt.toISOString(), durationSec, isSurfFlip ? 1 : 0);
+  } catch {
+    // Never break playback teardown if DB is closing
+  }
+  return { durationSec, isSurfFlip };
+}
+
 class ChannelStreamSession {
   readonly channelId: number;
   private readonly db: DB;
@@ -321,7 +346,7 @@ class ChannelStreamSession {
   private readonly logger: NonNullable<StreamerDeps['logger']>;
   private readonly onEmpty: (channelId: number) => void;
 
-  private viewers = new Set<ServerResponse>();
+  private viewers = new Map<ServerResponse, Date>();
   private ffmpeg: ChildProcess | null = null;
   private graceTimer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -358,13 +383,18 @@ class ChannelStreamSession {
       this.graceTimer = null;
     }
 
-    this.viewers.add(res);
+    const startedAt = new Date();
+    this.viewers.set(res, startedAt);
     this.logger.info(`Channel ${this.channelId}: viewer connected (active=${this.viewers.size})`);
 
     const cleanup = () => {
-      if (!this.viewers.has(res)) return;
+      const joinedAt = this.viewers.get(res);
+      if (!joinedAt) return;
       this.viewers.delete(res);
-      this.logger.info(`Channel ${this.channelId}: viewer disconnected (active=${this.viewers.size})`);
+      const { durationSec, isSurfFlip } = recordTuneEvent(this.db, this.channelId, joinedAt, new Date());
+      this.logger.info(
+        `Channel ${this.channelId}: viewer disconnected after ${durationSec}s${isSurfFlip ? ' (surf flip)' : ''} (active=${this.viewers.size})`,
+      );
       if (this.viewers.size === 0 && !this.stopped) {
         this.graceTimer = setTimeout(() => {
           if (this.viewers.size === 0) {
@@ -450,7 +480,7 @@ class ChannelStreamSession {
       this.starting = false;
 
       child.stdout.on('data', (chunk: Buffer) => {
-        for (const viewer of this.viewers) {
+        for (const viewer of this.viewers.keys()) {
           if (!viewer.writableEnded && !viewer.destroyed) {
             viewer.write(chunk);
           }
@@ -519,7 +549,9 @@ class ChannelStreamSession {
       }
       this.ffmpeg = null;
     }
-    for (const viewer of this.viewers) {
+    const endedAt = new Date();
+    for (const [viewer, joinedAt] of this.viewers.entries()) {
+      recordTuneEvent(this.db, this.channelId, joinedAt, endedAt);
       if (!viewer.writableEnded) {
         try {
           viewer.end();

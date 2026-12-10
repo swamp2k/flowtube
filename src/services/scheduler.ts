@@ -150,11 +150,20 @@ export async function rebuildChannelSchedule(
   const newSlots: Array<Omit<ScheduleSlotRow, 'id'>> = [];
   const usedVideoCounts = new Map<string, number>();
   const usedMovieCounts = new Map<string, number>();
+  const lastScheduledAtMs = new Map<string, number>();
+  for (const v of allVideos) {
+    if (v.last_aired_at) {
+      const ms = new Date(v.last_aired_at.endsWith('Z') ? v.last_aired_at : `${v.last_aired_at}Z`).getTime();
+      if (Number.isFinite(ms)) lastScheduledAtMs.set(v.yt_video_id, ms);
+    }
+  }
   let lastSourceId: number | null = null;
   let lastExternalId: string | null = null;
 
   const postPrimeEndHHMM = settings.maintenance_enabled ? settings.maintenance_start : '04:00';
   const graveyardEndHHMM = settings.maintenance_enabled ? settings.maintenance_start : '05:00';
+  const repeatCooldownMs = Math.max(0, Number(channel.repeat_cooldown_hours ?? 24)) * 3600 * 1000;
+  const allowLoopPool = channel.loop_pool !== 0;
 
   let safetyCounter = 0;
   const MAX_SLOTS = 500;
@@ -184,6 +193,31 @@ export async function rebuildChannelSchedule(
       });
       cursor = maintEnd;
       lastExternalId = 'maintenance';
+      continue;
+    }
+
+    // 1b. Optional Per-Channel Broadcast Window (e.g. Talkshow channel airing 18:00-02:00)
+    if (
+      channel.broadcast_start_hour &&
+      channel.broadcast_end_hour &&
+      !isTimeInRange(minOfDay, channel.broadcast_start_hour, channel.broadcast_end_hour)
+    ) {
+      const nextAir = nextOccurrenceOfHHMM(cursor, channel.broadcast_start_hour);
+      const slotEnd = new Date(Math.min(nextAir.getTime(), horizonEnd.getTime()));
+      const durationSec = Math.max(60, Math.round((slotEnd.getTime() - cursor.getTime()) / 1000));
+      newSlots.push({
+        tv_channel_id: channel.id,
+        item_type: 'maintenance',
+        external_id: 'off_air',
+        title: `${channel.name} — Off Air`,
+        description: `Returns on air at ${channel.broadcast_start_hour}.`,
+        thumbnail_url: channel.logo_url ?? null,
+        start_time: toSqliteIso(cursor),
+        end_time: toSqliteIso(slotEnd),
+        duration_sec: durationSec,
+      });
+      cursor = slotEnd;
+      lastExternalId = 'off_air';
       continue;
     }
 
@@ -235,18 +269,42 @@ export async function rebuildChannelSchedule(
       inPostPrimeYtLongform: inPostPrime && channel.post_prime_source === 'yt_longform',
       activeDaypart,
       usedVideoCounts,
+      lastScheduledAtMs,
+      cursorMs: cursor.getTime(),
+      repeatCooldownMs,
+      allowLoopPool,
       lastSourceId,
       lastExternalId,
     });
 
-    if (!picked) break;
+    if (!picked) {
+      // Pool exhausted and loop_pool=0: park channel off-air until cooldown expires (max 1h step)
+      const offAirEnd = new Date(Math.min(cursor.getTime() + 3600 * 1000, horizonEnd.getTime()));
+      const durationSec = Math.max(60, Math.round((offAirEnd.getTime() - cursor.getTime()) / 1000));
+      newSlots.push({
+        tv_channel_id: channel.id,
+        item_type: 'maintenance',
+        external_id: 'off_air',
+        title: `${channel.name} — Off Air`,
+        description: 'Awaiting fresh episodes or repeat cooldown.',
+        thumbnail_url: channel.logo_url ?? null,
+        start_time: toSqliteIso(cursor),
+        end_time: toSqliteIso(offAirEnd),
+        duration_sec: durationSec,
+      });
+      cursor = offAirEnd;
+      lastExternalId = 'off_air';
+      continue;
+    }
 
     const end = new Date(cursor.getTime() + picked.duration_sec * 1000);
+    const displayTitle =
+      picked.epg_title && picked.epg_title.trim().length > 0 ? picked.epg_title.trim() : picked.title;
     newSlots.push({
       tv_channel_id: channel.id,
       item_type: 'youtube',
       external_id: picked.yt_video_id,
-      title: picked.title,
+      title: displayTitle,
       description: picked.description ?? '',
       thumbnail_url: picked.thumbnail_url ?? null,
       start_time: toSqliteIso(cursor),
@@ -255,6 +313,7 @@ export async function rebuildChannelSchedule(
     });
 
     usedVideoCounts.set(picked.yt_video_id, (usedVideoCounts.get(picked.yt_video_id) ?? 0) + 1);
+    lastScheduledAtMs.set(picked.yt_video_id, cursor.getTime());
     lastSourceId = picked.youtube_source_id;
     lastExternalId = picked.yt_video_id;
     cursor = end;
@@ -324,6 +383,10 @@ function pickNextVideo(params: {
   inPostPrimeYtLongform: boolean;
   activeDaypart: DaypartRow | undefined;
   usedVideoCounts: Map<string, number>;
+  lastScheduledAtMs: Map<string, number>;
+  cursorMs: number;
+  repeatCooldownMs: number;
+  allowLoopPool: boolean;
   lastSourceId: number | null;
   lastExternalId: string | null;
 }): VideoRow | null {
@@ -333,6 +396,10 @@ function pickNextVideo(params: {
     inPostPrimeYtLongform,
     activeDaypart,
     usedVideoCounts,
+    lastScheduledAtMs,
+    cursorMs,
+    repeatCooldownMs,
+    allowLoopPool,
     lastSourceId,
     lastExternalId,
   } = params;
@@ -350,7 +417,6 @@ function pickNextVideo(params: {
     if (longForm.length > 0) {
       candidates = longForm;
     } else {
-      // Fallback to longest half of available videos
       const byDur = [...statusAllowed].sort((a, b) => b.duration_sec - a.duration_sec);
       candidates = byDur.slice(0, Math.max(1, Math.ceil(byDur.length / 2)));
     }
@@ -376,29 +442,38 @@ function pickNextVideo(params: {
     }
   }
 
-  // Prefer graveyard videos first during graveyard hours if any haven't aired yet,
-  // while balancing repeat count and source variety.
+  // Enforce repeat cooldown window
+  if (repeatCooldownMs > 0) {
+    const offCooldown = candidates.filter((v) => {
+      const lastMs = lastScheduledAtMs.get(v.yt_video_id);
+      return lastMs === undefined || cursorMs - lastMs >= repeatCooldownMs;
+    });
+    if (offCooldown.length > 0) {
+      candidates = offCooldown;
+    } else if (!allowLoopPool) {
+      return null;
+    }
+  }
+
+  // Sort by least-used / oldest-scheduled, avoiding immediate back-to-back repeat
   const sorted = [...candidates].sort((a, b) => {
     const ca = usedVideoCounts.get(a.yt_video_id) ?? 0;
     const cb = usedVideoCounts.get(b.yt_video_id) ?? 0;
     if (ca !== cb) return ca - cb;
 
-    // Avoid immediate exact repeat if alternatives exist
     if (candidates.length > 1) {
       if (a.yt_video_id === lastExternalId) return 1;
       if (b.yt_video_id === lastExternalId) return -1;
     }
 
-    // Encourage creator variety across back-to-back slots
     if (lastSourceId !== null) {
       const aSameSrc = a.youtube_source_id === lastSourceId ? 1 : 0;
       const bSameSrc = b.youtube_source_id === lastSourceId ? 1 : 0;
       if (aSameSrc !== bSameSrc) return aSameSrc - bSameSrc;
     }
 
-    // Oldest/never-aired first
-    const aAired = a.last_aired_at ? new Date(a.last_aired_at).getTime() : 0;
-    const bAired = b.last_aired_at ? new Date(b.last_aired_at).getTime() : 0;
+    const aAired = lastScheduledAtMs.get(a.yt_video_id) ?? 0;
+    const bAired = lastScheduledAtMs.get(b.yt_video_id) ?? 0;
     if (aAired !== bAired) return aAired - bAired;
 
     return new Date(b.published_at).getTime() - new Date(a.published_at).getTime();

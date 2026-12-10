@@ -248,6 +248,11 @@ export function registerApiRoutes(
       post_prime_start?: string;
       allow_movie_overrun?: boolean;
       enabled?: boolean;
+      rewrite_titles?: boolean;
+      loop_pool?: boolean;
+      repeat_cooldown_hours?: number;
+      broadcast_start_hour?: string | null;
+      broadcast_end_hour?: string | null;
       sourceIds?: number[];
     };
   }>('/api/channels', async (req, reply) => {
@@ -260,8 +265,8 @@ export function registerApiRoutes(
       const info = db
         .prepare(
           `INSERT INTO tv_channels
-            (channel_number, name, logo_url, post_prime_source, post_prime_config, post_prime_start, allow_movie_overrun, enabled)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            (channel_number, name, logo_url, post_prime_source, post_prime_config, post_prime_start, allow_movie_overrun, enabled, rewrite_titles, loop_pool, repeat_cooldown_hours, broadcast_start_hour, broadcast_end_hour)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           Number(b.channel_number),
@@ -272,6 +277,11 @@ export function registerApiRoutes(
           b.post_prime_start ?? '22:30',
           b.allow_movie_overrun === false ? 0 : 1,
           b.enabled === false ? 0 : 1,
+          b.rewrite_titles ? 1 : 0,
+          b.loop_pool === false ? 0 : 1,
+          b.repeat_cooldown_hours !== undefined ? Number(b.repeat_cooldown_hours) : 24,
+          b.broadcast_start_hour?.trim() || null,
+          b.broadcast_end_hour?.trim() || null,
         );
 
       const channelId = Number(info.lastInsertRowid);
@@ -300,6 +310,11 @@ export function registerApiRoutes(
       post_prime_start?: string;
       allow_movie_overrun?: boolean;
       enabled?: boolean;
+      rewrite_titles?: boolean;
+      loop_pool?: boolean;
+      repeat_cooldown_hours?: number;
+      broadcast_start_hour?: string | null;
+      broadcast_end_hour?: string | null;
       sourceIds?: number[];
     };
   }>('/api/channels/:id', async (req, reply) => {
@@ -314,7 +329,9 @@ export function registerApiRoutes(
       db.prepare(
         `UPDATE tv_channels
          SET channel_number = ?, name = ?, logo_url = ?, post_prime_source = ?,
-             post_prime_config = ?, post_prime_start = ?, allow_movie_overrun = ?, enabled = ?
+             post_prime_config = ?, post_prime_start = ?, allow_movie_overrun = ?, enabled = ?,
+             rewrite_titles = ?, loop_pool = ?, repeat_cooldown_hours = ?,
+             broadcast_start_hour = ?, broadcast_end_hour = ?
          WHERE id = ?`,
       ).run(
         b.channel_number !== undefined ? Number(b.channel_number) : existing.channel_number,
@@ -325,6 +342,11 @@ export function registerApiRoutes(
         b.post_prime_start ?? existing.post_prime_start,
         b.allow_movie_overrun !== undefined ? (b.allow_movie_overrun ? 1 : 0) : existing.allow_movie_overrun,
         b.enabled !== undefined ? (b.enabled ? 1 : 0) : existing.enabled,
+        b.rewrite_titles !== undefined ? (b.rewrite_titles ? 1 : 0) : existing.rewrite_titles,
+        b.loop_pool !== undefined ? (b.loop_pool ? 1 : 0) : existing.loop_pool,
+        b.repeat_cooldown_hours !== undefined ? Number(b.repeat_cooldown_hours) : existing.repeat_cooldown_hours,
+        b.broadcast_start_hour !== undefined ? (b.broadcast_start_hour?.trim() || null) : existing.broadcast_start_hour,
+        b.broadcast_end_hour !== undefined ? (b.broadcast_end_hour?.trim() || null) : existing.broadcast_end_hour,
         id,
       );
 

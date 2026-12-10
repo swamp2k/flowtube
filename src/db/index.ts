@@ -12,6 +12,10 @@ export interface YoutubeSourceRow {
   rss_url: string;
   last_polled_at: string | null;
   enabled: number;
+  uploads_per_month: number;
+  avg_duration_sec: number;
+  last_upload_at: string | null;
+  is_dormant: number;
 }
 
 export interface TvChannelRow {
@@ -30,6 +34,11 @@ export interface TvChannelRow {
   post_prime_start: string;
   allow_movie_overrun: number;
   enabled: number;
+  rewrite_titles: number;
+  loop_pool: number;
+  repeat_cooldown_hours: number;
+  broadcast_start_hour: string | null;
+  broadcast_end_hour: string | null;
 }
 
 export interface DaypartRow {
@@ -47,6 +56,7 @@ export interface VideoRow {
   yt_video_id: string;
   youtube_source_id: number;
   title: string;
+  epg_title: string | null;
   description: string | null;
   thumbnail_url: string | null;
   duration_sec: number;
@@ -70,7 +80,44 @@ export interface ScheduleSlotRow {
   duration_sec: number;
 }
 
+export interface TuneEventRow {
+  id: number;
+  tv_channel_id: number;
+  started_at: string;
+  ended_at: string;
+  duration_sec: number;
+  is_surf_flip: number;
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function ensureColumn(db: DB, table: string, column: string, definition: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+/**
+ * Idempotent schema migrations for existing SQLite databases.
+ */
+function runMigrations(db: DB): void {
+  // youtube_sources hygiene metadata
+  ensureColumn(db, 'youtube_sources', 'uploads_per_month', 'REAL DEFAULT 0');
+  ensureColumn(db, 'youtube_sources', 'avg_duration_sec', 'INTEGER DEFAULT 0');
+  ensureColumn(db, 'youtube_sources', 'last_upload_at', 'DATETIME');
+  ensureColumn(db, 'youtube_sources', 'is_dormant', 'INTEGER DEFAULT 0');
+
+  // tv_channels curation & loop/broadcast rules
+  ensureColumn(db, 'tv_channels', 'rewrite_titles', 'INTEGER DEFAULT 0');
+  ensureColumn(db, 'tv_channels', 'loop_pool', 'INTEGER DEFAULT 1');
+  ensureColumn(db, 'tv_channels', 'repeat_cooldown_hours', 'INTEGER DEFAULT 24');
+  ensureColumn(db, 'tv_channels', 'broadcast_start_hour', 'TEXT');
+  ensureColumn(db, 'tv_channels', 'broadcast_end_hour', 'TEXT');
+
+  // videos epg_title (keep `title` as the immutable original YouTube title)
+  ensureColumn(db, 'videos', 'epg_title', 'TEXT');
+}
 
 export function openDatabase(dbPath: string): DB {
   if (dbPath !== ':memory:') {
@@ -84,5 +131,6 @@ export function openDatabase(dbPath: string): DB {
   const schemaPath = path.join(__dirname, 'schema.sql');
   const schemaSql = fs.readFileSync(schemaPath, 'utf8');
   db.exec(schemaSql);
+  runMigrations(db);
   return db;
 }

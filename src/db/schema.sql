@@ -28,7 +28,11 @@ CREATE TABLE IF NOT EXISTS youtube_sources (
     name TEXT NOT NULL,
     rss_url TEXT NOT NULL,
     last_polled_at DATETIME,
-    enabled INTEGER DEFAULT 1
+    enabled INTEGER DEFAULT 1,
+    uploads_per_month REAL DEFAULT 0,
+    avg_duration_sec INTEGER DEFAULT 0,
+    last_upload_at DATETIME,
+    is_dormant INTEGER DEFAULT 0
 );
 
 -- User-defined linear TV channels (e.g., 8-15 themed networks)
@@ -37,11 +41,16 @@ CREATE TABLE IF NOT EXISTS tv_channels (
     channel_number INTEGER UNIQUE NOT NULL,
     name TEXT NOT NULL,
     logo_url TEXT,
-    post_prime_source TEXT DEFAULT 'off', -- 'off' | 'library_genre' | 'playlist' | 'yt_longform'
+    post_prime_source TEXT DEFAULT 'off', -- 'off' | 'library_genre' | 'playlist' | 'plex_library_genre' | 'plex_playlist' | 'yt_longform'
     post_prime_config TEXT DEFAULT '{}',  -- JSON: e.g. {"library_id":"...", "genre":"Sci-Fi"} or {"playlist_id":"..."}
     post_prime_start TEXT DEFAULT '22:30',
     allow_movie_overrun INTEGER DEFAULT 1, -- 1 = always let movie finish
-    enabled INTEGER DEFAULT 1
+    enabled INTEGER DEFAULT 1,
+    rewrite_titles INTEGER DEFAULT 0,      -- 1 = opt-in AI EPG title rewriter
+    loop_pool INTEGER DEFAULT 1,           -- 1 = allow looping backlog when cooldown exhausted
+    repeat_cooldown_hours INTEGER DEFAULT 24,
+    broadcast_start_hour TEXT,             -- optional 'HH:MM' daily broadcast window start
+    broadcast_end_hour TEXT                -- optional 'HH:MM' daily broadcast window end
 );
 
 -- Many-to-many mapping: assign YouTube subscriptions to one or more TV channels
@@ -70,7 +79,8 @@ CREATE TABLE IF NOT EXISTS dayparts (
 CREATE TABLE IF NOT EXISTS videos (
     yt_video_id TEXT PRIMARY KEY,
     youtube_source_id INTEGER NOT NULL,
-    title TEXT NOT NULL,
+    title TEXT NOT NULL,                   -- immutable original YouTube title (never overwritten by AI)
+    epg_title TEXT,                        -- optional rewritten cable-TV guide title (EPG falls back to title)
     description TEXT,
     thumbnail_url TEXT,
     duration_sec INTEGER NOT NULL,
@@ -86,8 +96,8 @@ CREATE TABLE IF NOT EXISTS videos (
 CREATE TABLE IF NOT EXISTS schedule_slots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     tv_channel_id INTEGER NOT NULL,
-    item_type TEXT NOT NULL,   -- 'youtube' | 'jellyfin_movie' | 'maintenance'
-    external_id TEXT NOT NULL, -- yt_video_id or Jellyfin Item ID
+    item_type TEXT NOT NULL,   -- 'youtube' | 'jellyfin_movie' | 'plex_movie' | 'maintenance'
+    external_id TEXT NOT NULL, -- yt_video_id or Jellyfin/Plex Item ID
     title TEXT NOT NULL,
     description TEXT,
     thumbnail_url TEXT,
@@ -97,9 +107,23 @@ CREATE TABLE IF NOT EXISTS schedule_slots (
     FOREIGN KEY (tv_channel_id) REFERENCES tv_channels(id) ON DELETE CASCADE
 );
 
+-- Lazy-tune viewer session watch-time telemetry
+CREATE TABLE IF NOT EXISTS tune_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tv_channel_id INTEGER NOT NULL,
+    started_at DATETIME NOT NULL,
+    ended_at DATETIME NOT NULL,
+    duration_sec INTEGER NOT NULL,
+    is_surf_flip INTEGER DEFAULT 0, -- 1 when duration_sec < 15 (channel-surf flip)
+    FOREIGN KEY (tv_channel_id) REFERENCES tv_channels(id) ON DELETE CASCADE
+);
+
 -- Critical index for instant "what is airing right now?" lookups on tune-in
 CREATE INDEX IF NOT EXISTS idx_schedule_channel_time
     ON schedule_slots (tv_channel_id, start_time, end_time);
 
 CREATE INDEX IF NOT EXISTS idx_videos_source_status
     ON videos (youtube_source_id, bouncer_status, published_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_tune_events_channel_started
+    ON tune_events (tv_channel_id, started_at DESC);

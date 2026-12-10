@@ -34,3 +34,13 @@
   - Added 10-second browser Quick-Grab script + JSON bulk importer (`mode: 'json'`) for `youtube.com/feed/channels`.
   - Upgraded Smart URL Paste to automatically extract creator channels from YouTube video URLs (`watch?v=`, `youtu.be/`, `/shorts/`, `/live/`), `@handles`, channel URLs, and `UC...` IDs.
   - Removed OPML import from backend and UI.
+
+## 2026-12-10 — Milestone 1: Ingest Hygiene, Channel Rules & Watch-Time Logging
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Extended SQLite schema (`src/db/schema.sql`) and added idempotent `ALTER TABLE` migrations (`PRAGMA table_info`) in `src/db/index.ts`.
+  - Kept `videos.title` as the immutable original YouTube title and added nullable `epg_title` (`COALESCE(NULLIF(epg_title, ''), title)` fallback), channel rules (`rewrite_titles`, `loop_pool`, `repeat_cooldown_hours`, `broadcast_start_hour`, `broadcast_end_hour` with overnight wrap-around), subscription hygiene metrics (`uploads_per_month`, `avg_duration_sec`, `last_upload_at`, `is_dormant`), and `tune_events` table.
+  - Added YouTube Shorts filtering at ingest (`isYoutubeShort` via HTTP `HEAD` 200 vs 303 on `/shorts/<id>` with duration fallback) and 7-day poll backoff for dormant (>180d) subscriptions (`src/services/youtube.ts`).
+  - Updated scheduler (`src/services/scheduler.ts`) for `epg_title -> original_title` fallback, broadcast windows, and `loop_pool` + `repeat_cooldown_hours` enforcement.
+  - Added `recordTuneEvent` on lazy-tune viewer disconnect in `src/services/streamer.ts` (flagging <15s channel-surf flips).
+  - Added `tests/milestone1.test.ts` covering all Milestone 1 verification criteria.
