@@ -84,7 +84,7 @@ export function generateXmltv(db: DB): string {
       out.push(`    <icon src="${escapeXml(s.thumbnail_url)}" />`);
     }
     const category =
-      s.item_type === 'jellyfin_movie'
+      s.item_type === 'jellyfin_movie' || s.item_type === 'plex_movie'
         ? 'Movie'
         : s.item_type === 'maintenance'
           ? 'Maintenance'

@@ -67,6 +67,10 @@ export async function buildServer(options?: {
 async function main(): Promise<void> {
   const { app, db, streamer, config } = await buildServer();
 
+  // Detect NVIDIA NVENC / VAAPI hardware transcoding capabilities at startup
+  const hw = await streamer.initHardware();
+  app.log.info({ hw }, 'Hardware transcoding probe complete');
+
   // Ensure initial EPG schedule exists if channels & videos are already present
   const existingSlots = (
     db.prepare('SELECT COUNT(*) as c FROM schedule_slots').get() as { c: number }

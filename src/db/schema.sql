@@ -16,7 +16,10 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('vote_bouncer_action', 'graveyard'), -- 'block' | 'graveyard' | 'allow'
     ('graveyard_start_hour', '01:00'),
     ('jellyfin_url', ''),
-    ('jellyfin_api_key', '');
+    ('jellyfin_api_key', ''),
+    ('plex_url', ''),
+    ('plex_token', ''),
+    ('hw_accel', 'auto'); -- 'auto' | 'nvenc' | 'vaapi' | 'cpu'
 
 -- Imported YouTube subscriptions (polled via free RSS feeds)
 CREATE TABLE IF NOT EXISTS youtube_sources (

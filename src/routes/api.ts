@@ -18,6 +18,12 @@ import {
   listJellyfinPlaylists,
   testJellyfinConnection,
 } from '../services/jellyfin.js';
+import {
+  listPlexGenres,
+  listPlexLibraries,
+  listPlexPlaylists,
+  testPlexConnection,
+} from '../services/plex.js';
 import type { StreamManager } from '../services/streamer.js';
 import { toSqliteIso } from '../utils/time.js';
 
@@ -76,7 +82,7 @@ export function registerApiRoutes(
       activeViewers: streamer.getTotalViewers(),
     };
 
-    return { now: nowIso, stats, channels: channelStatuses };
+    return { now: nowIso, stats, hardware: streamer.getHardwareInfo(), channels: channelStatuses };
   });
 
   // Settings
@@ -404,4 +410,20 @@ export function registerApiRoutes(
   );
 
   app.get('/api/jellyfin/playlists', async () => listJellyfinPlaylists(db));
+
+  // Plex helper endpoints for Settings & Post-Prime-Time Picker
+  app.post<{ Body: { url?: string; token?: string } }>('/api/plex/test', async (req) => {
+    const settings = getSettings(db);
+    const url = req.body?.url ?? settings.plex_url;
+    const token = req.body?.token ?? settings.plex_token;
+    return await testPlexConnection(url, token);
+  });
+
+  app.get('/api/plex/libraries', async () => listPlexLibraries(db));
+
+  app.get<{ Querystring: { libraryId?: string } }>('/api/plex/genres', async (req) =>
+    listPlexGenres(db, req.query.libraryId),
+  );
+
+  app.get('/api/plex/playlists', async () => listPlexPlaylists(db));
 }

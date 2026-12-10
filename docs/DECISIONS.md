@@ -14,3 +14,8 @@
 - **Context:** YouTube's free Atom RSS feeds omit video duration, which is required for accurate EPG end times and daypart duration filtering.
 - **Why:** Fetching the watch page HTML for `lengthSeconds` takes ~200ms without spawning a subprocess per video; if missing, FlowTube falls back to `yt-dlp --dump-json`.
 - **Trade-offs / Gotchas:** YouTube HTML structure can change; keeping `yt-dlp` as fallback ensures resilience.
+
+## 2026-12-10 — Plex Post-Prime-Time Integration & NVIDIA NVENC (Quadro P1000)
+- **Context:** Plex is already running on `tower` with a Quadro P1000 GPU (driver 580.159.04, `nvidia` Docker runtime).
+- **Why:** Added `plex_library_genre` and `plex_playlist` post-prime-time sources (`src/services/plex.ts`) using direct original-file Plex streams (`Media[0].Part[0].key` + `X-Plex-Token`) to avoid double-transcoding. Enabled `runtime: nvidia` in `docker-compose.yml` and added startup NVENC/VAAPI probing in `src/services/streamer.ts` (`h264_nvenc` encoding with software decode for full AV1/VP9/H.264/HEVC compatibility on Pascal, plus automatic CPU fallback on quick encode failure).
+- **Trade-offs / Gotchas:** Software decode + NVENC encode avoids Pascal GP107 AV1/10-bit decode limitations while offloading ~90% of CPU work to the P1000.

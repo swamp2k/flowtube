@@ -14,5 +14,15 @@
 - **Gotchas / Decisions:**
   - Included HDHomeRun emulation in v1 because Plex is currently running on `tower` while Jellyfin will be installed later.
   - Added watch-page `lengthSeconds` extraction with `yt-dlp --dump-json` fallback so RSS polling stays fast and quota-free.
-- **Next steps:**
-  - Deploy container to `tower` (`/mnt/user/appdata/flowtube`) and verify live endpoints + Plex tuner discovery.
+- **Deployment Verified:**
+  - Deployed to `tower` (`192.168.50.50:8484`) from `/mnt/user/appdata/flowtube-src` with SQLite persisted at `/mnt/user/appdata/flowtube/flowtube.db`.
+  - Container status: `healthy`; verified `yt-dlp 2026.12.06`, `ffmpeg 5.1.9`, `/api/health`, `/discover.json`, `/lineup_status.json`, and Web UI `/`.
+  - Local Vitest suite: 3 files, 9/9 passed.
+
+## 2026-12-10 — Plex Post-Prime-Time & NVIDIA P1000 HW Acceleration
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Added Plex Media Server integration (`src/services/plex.ts`, `/api/plex/{test,libraries,genres,playlists}`), supporting `plex_library_genre` and `plex_playlist` post-prime-time sources with movie overrun protection and direct original-file streaming.
+  - Added GPU hardware acceleration (`src/services/streamer.ts`, `hw_accel` setting `auto|nvenc|vaapi|cpu`, startup `ffmpeg` NVENC/VAAPI probe, `h264_nvenc` / `h264_vaapi` encoder pipelines, automatic CPU fallback on quick hardware failure).
+  - Updated `docker-compose.yml` to enable `runtime: nvidia`, `NVIDIA_VISIBLE_DEVICES=all`, and `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` for the Quadro P1000 on `tower`.
+  - Updated Web UI (`SettingsView`, `ChannelsView`, `StatusView`) with Plex server config, HW encoder mode selector, Plex post-prime-time pickers, and live GPU badge.

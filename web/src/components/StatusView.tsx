@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw, Radio, Users, Tv, Copy, Check, Rss } from 'lucide-react';
+import { RefreshCw, Radio, Users, Tv, Copy, Check, Rss, Cpu } from 'lucide-react';
 import { api } from '../api';
 import type { StatusResponse } from '../types';
 
@@ -72,7 +72,27 @@ export function StatusView() {
       {/* Header actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-semibold text-slate-100">Live Guide & Status</h2>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-xl font-semibold text-slate-100">Live Guide & Status</h2>
+            {status?.hardware && (
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                  status.hardware.active === 'nvenc'
+                    ? 'bg-emerald-950/80 text-emerald-300 ring-1 ring-emerald-700/60'
+                    : status.hardware.active === 'vaapi'
+                      ? 'bg-sky-950/80 text-sky-300 ring-1 ring-sky-700/60'
+                      : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                <Cpu className="h-3 w-3" />
+                {status.hardware.active === 'nvenc'
+                  ? `NVENC${status.hardware.capabilities.gpuName ? ` · ${status.hardware.capabilities.gpuName}` : ''}`
+                  : status.hardware.active === 'vaapi'
+                    ? 'VAAPI HW'
+                    : 'CPU (libx264)'}
+              </span>
+            )}
+          </div>
           <p className="text-sm text-slate-400">
             Lazy on-demand streaming — unwatched channels use zero CPU.
           </p>

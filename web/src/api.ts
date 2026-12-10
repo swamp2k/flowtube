@@ -67,4 +67,14 @@ export const api = {
   getJellyfinGenres: (libraryId?: string) =>
     request<string[]>(`/api/jellyfin/genres${libraryId ? `?libraryId=${encodeURIComponent(libraryId)}` : ''}`),
   getJellyfinPlaylists: () => request<Array<{ id: string; name: string }>>('/api/jellyfin/playlists'),
+
+  testPlex: (url: string, token: string) =>
+    request<{ ok: boolean; serverName?: string; version?: string; error?: string }>(
+      '/api/plex/test',
+      { method: 'POST', body: JSON.stringify({ url, token }) },
+    ),
+  getPlexLibraries: () => request<Array<{ id: string; name: string; type: string }>>('/api/plex/libraries'),
+  getPlexGenres: (libraryId?: string) =>
+    request<string[]>(`/api/plex/genres${libraryId ? `?libraryId=${encodeURIComponent(libraryId)}` : ''}`),
+  getPlexPlaylists: () => request<Array<{ id: string; name: string }>>('/api/plex/playlists'),
 };

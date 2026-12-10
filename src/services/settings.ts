@@ -1,6 +1,7 @@
 import type { DB } from '../db/index.js';
 
 export type VoteBouncerAction = 'block' | 'graveyard' | 'allow';
+export type HwAccelMode = 'auto' | 'nvenc' | 'vaapi' | 'cpu';
 
 export interface AppSettings {
   maintenance_enabled: boolean;
@@ -11,6 +12,9 @@ export interface AppSettings {
   graveyard_start_hour: string;
   jellyfin_url: string;
   jellyfin_api_key: string;
+  plex_url: string;
+  plex_token: string;
+  hw_accel: HwAccelMode;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -22,6 +26,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   graveyard_start_hour: '01:00',
   jellyfin_url: '',
   jellyfin_api_key: '',
+  plex_url: '',
+  plex_token: '',
+  hw_accel: 'auto',
 };
 
 export function getSettings(db: DB): AppSettings {
@@ -34,6 +41,12 @@ export function getSettings(db: DB): AppSettings {
       ? actionRaw
       : 'graveyard';
 
+  const hwRaw = map.get('hw_accel') ?? DEFAULT_SETTINGS.hw_accel;
+  const hwAccel: HwAccelMode =
+    hwRaw === 'auto' || hwRaw === 'nvenc' || hwRaw === 'vaapi' || hwRaw === 'cpu'
+      ? hwRaw
+      : 'auto';
+
   return {
     maintenance_enabled: (map.get('maintenance_enabled') ?? 'true') === 'true',
     maintenance_start: map.get('maintenance_start') ?? DEFAULT_SETTINGS.maintenance_start,
@@ -43,6 +56,9 @@ export function getSettings(db: DB): AppSettings {
     graveyard_start_hour: map.get('graveyard_start_hour') ?? DEFAULT_SETTINGS.graveyard_start_hour,
     jellyfin_url: (map.get('jellyfin_url') ?? '').replace(/\/+$/, ''),
     jellyfin_api_key: map.get('jellyfin_api_key') ?? '',
+    plex_url: (map.get('plex_url') ?? '').replace(/\/+$/, ''),
+    plex_token: map.get('plex_token') ?? '',
+    hw_accel: hwAccel,
   };
 }
 
@@ -57,7 +73,8 @@ export function updateSettings(db: DB, patch: Partial<AppSettings>): AppSettings
       if (v === undefined) continue;
       if (!(k in DEFAULT_SETTINGS)) continue;
       const strVal = typeof v === 'boolean' ? String(v) : String(v);
-      upsert.run(k, k === 'jellyfin_url' ? strVal.replace(/\/+$/, '') : strVal);
+      const normalized = k === 'jellyfin_url' || k === 'plex_url' ? strVal.replace(/\/+$/, '') : strVal;
+      upsert.run(k, normalized);
     }
   });
   tx(patch);

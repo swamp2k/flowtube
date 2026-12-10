@@ -21,10 +21,13 @@ export function ChannelsView() {
   const [dpMaxMin, setDpMaxMin] = useState('15');
   const [dpMinRatio, setDpMinRatio] = useState('0');
 
-  // Jellyfin pickers
+  // Jellyfin & Plex pickers
   const [jfLibs, setJfLibs] = useState<Array<{ id: string; name: string }>>([]);
   const [jfGenres, setJfGenres] = useState<string[]>([]);
   const [jfPlaylists, setJfPlaylists] = useState<Array<{ id: string; name: string }>>([]);
+  const [plexLibs, setPlexLibs] = useState<Array<{ id: string; name: string }>>([]);
+  const [plexGenres, setPlexGenres] = useState<string[]>([]);
+  const [plexPlaylists, setPlexPlaylists] = useState<Array<{ id: string; name: string }>>([]);
 
   const load = async () => {
     const [chList, srcList] = await Promise.all([api.getChannels(), api.getSources()]);
@@ -45,6 +48,9 @@ export function ChannelsView() {
       api.getJellyfinLibraries().then(setJfLibs).catch(() => {}),
       api.getJellyfinGenres().then(setJfGenres).catch(() => {}),
       api.getJellyfinPlaylists().then(setJfPlaylists).catch(() => {}),
+      api.getPlexLibraries().then(setPlexLibs).catch(() => {}),
+      api.getPlexGenres().then(setPlexGenres).catch(() => {}),
+      api.getPlexPlaylists().then(setPlexPlaylists).catch(() => {}),
     ]);
   }, []);
 
@@ -193,6 +199,9 @@ export function ChannelsView() {
               jfLibs={jfLibs}
               jfGenres={jfGenres}
               jfPlaylists={jfPlaylists}
+              plexLibs={plexLibs}
+              plexGenres={plexGenres}
+              plexPlaylists={plexPlaylists}
               onSave={(patch) => handleSaveChannel(selected, patch)}
               onDelete={() => handleDeleteChannel(selected.id)}
               dpState={{
@@ -229,6 +238,9 @@ function ChannelEditor(props: {
   jfLibs: Array<{ id: string; name: string }>;
   jfGenres: string[];
   jfPlaylists: Array<{ id: string; name: string }>;
+  plexLibs: Array<{ id: string; name: string }>;
+  plexGenres: string[];
+  plexPlaylists: Array<{ id: string; name: string }>;
   onSave: (patch: Record<string, unknown>) => Promise<void>;
   onDelete: () => Promise<void>;
   dpState: {
@@ -248,7 +260,7 @@ function ChannelEditor(props: {
     onDelete: (id: number) => Promise<void>;
   };
 }) {
-  const { channel, sources, jfLibs, jfGenres, jfPlaylists, onSave, onDelete, dpState } = props;
+  const { channel, sources, jfLibs, jfGenres, jfPlaylists, plexLibs, plexGenres, plexPlaylists, onSave, onDelete, dpState } = props;
   const parsedCfg = (() => {
     try {
       return JSON.parse(channel.post_prime_config || '{}') as Record<string, string>;
@@ -275,9 +287,9 @@ function ChannelEditor(props: {
 
   const save = () => {
     const post_prime_config =
-      postPrimeSource === 'library_genre'
+      postPrimeSource === 'library_genre' || postPrimeSource === 'plex_library_genre'
         ? { library_id: libraryId, genre }
-        : postPrimeSource === 'playlist'
+        : postPrimeSource === 'playlist' || postPrimeSource === 'plex_playlist'
           ? { playlist_id: playlistId }
           : {};
     void onSave({
@@ -385,6 +397,8 @@ function ChannelEditor(props: {
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
             >
               <option value="off">Off (normal YouTube rotation)</option>
+              <option value="plex_library_genre">Plex — Library + Genre</option>
+              <option value="plex_playlist">Plex — Playlist</option>
               <option value="library_genre">Jellyfin — Library + Genre</option>
               <option value="playlist">Jellyfin — Playlist</option>
               <option value="yt_longform">YouTube Long-Form / Films</option>
@@ -401,88 +415,99 @@ function ChannelEditor(props: {
           </div>
         </div>
 
-        {postPrimeSource === 'library_genre' && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs text-slate-400">Jellyfin Library</label>
-              {jfLibs.length > 0 ? (
-                <select
-                  value={libraryId}
-                  onChange={(e) => setLibraryId(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
-                >
-                  <option value="">Any library</option>
-                  {jfLibs.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  type="text"
-                  value={libraryId}
-                  onChange={(e) => setLibraryId(e.target.value)}
-                  placeholder="Library ID (configure Jellyfin in Settings)"
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
-                />
-              )}
+        {(postPrimeSource === 'library_genre' || postPrimeSource === 'plex_library_genre') && (() => {
+          const isPlex = postPrimeSource === 'plex_library_genre';
+          const libs = isPlex ? plexLibs : jfLibs;
+          const genres = isPlex ? plexGenres : jfGenres;
+          const serverLabel = isPlex ? 'Plex' : 'Jellyfin';
+          return (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs text-slate-400">{serverLabel} Library</label>
+                {libs.length > 0 ? (
+                  <select
+                    value={libraryId}
+                    onChange={(e) => setLibraryId(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+                  >
+                    <option value="">Any library</option>
+                    {libs.map((l) => (
+                      <option key={l.id} value={l.id}>
+                        {l.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={libraryId}
+                    onChange={(e) => setLibraryId(e.target.value)}
+                    placeholder={`Library ID (configure ${serverLabel} in Settings)`}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
+                  />
+                )}
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400">Genre</label>
+                {genres.length > 0 ? (
+                  <select
+                    value={genre}
+                    onChange={(e) => setGenre(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+                  >
+                    <option value="">Any genre</option>
+                    {genres.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={genre}
+                    onChange={(e) => setGenre(e.target.value)}
+                    placeholder="e.g. Sci-Fi, Documentary"
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
+                  />
+                )}
+              </div>
             </div>
-            <div>
-              <label className="block text-xs text-slate-400">Genre</label>
-              {jfGenres.length > 0 ? (
-                <select
-                  value={genre}
-                  onChange={(e) => setGenre(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
-                >
-                  <option value="">Any genre</option>
-                  {jfGenres.map((g) => (
-                    <option key={g} value={g}>
-                      {g}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  type="text"
-                  value={genre}
-                  onChange={(e) => setGenre(e.target.value)}
-                  placeholder="e.g. Sci-Fi, Documentary"
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
-                />
-              )}
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
-        {postPrimeSource === 'playlist' && (
-          <div>
-            <label className="block text-xs text-slate-400">Jellyfin Playlist</label>
-            {jfPlaylists.length > 0 ? (
-              <select
-                value={playlistId}
-                onChange={(e) => setPlaylistId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
-              >
-                <option value="">Select playlist…</option>
-                {jfPlaylists.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type="text"
-                value={playlistId}
-                onChange={(e) => setPlaylistId(e.target.value)}
-                placeholder="Playlist ID (configure Jellyfin in Settings)"
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
-              />
-            )}
-          </div>
-        )}
+        {(postPrimeSource === 'playlist' || postPrimeSource === 'plex_playlist') && (() => {
+          const isPlex = postPrimeSource === 'plex_playlist';
+          const playlists = isPlex ? plexPlaylists : jfPlaylists;
+          const serverLabel = isPlex ? 'Plex' : 'Jellyfin';
+          return (
+            <div>
+              <label className="block text-xs text-slate-400">{serverLabel} Playlist</label>
+              {playlists.length > 0 ? (
+                <select
+                  value={playlistId}
+                  onChange={(e) => setPlaylistId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+                >
+                  <option value="">Select playlist…</option>
+                  {playlists.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={playlistId}
+                  onChange={(e) => setPlaylistId(e.target.value)}
+                  placeholder={`Playlist ID (configure ${serverLabel} in Settings)`}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200"
+                />
+              )}
+            </div>
+          );
+        })()}
 
         <label className="inline-flex items-center gap-2 text-xs text-slate-300">
           <input

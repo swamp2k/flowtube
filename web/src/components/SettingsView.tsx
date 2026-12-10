@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Save, ShieldAlert, Clock, Server } from 'lucide-react';
+import { Save, ShieldAlert, Clock, Server, Cpu } from 'lucide-react';
 import { api } from '../api';
-import type { AppSettings, VoteBouncerAction } from '../types';
+import type { AppSettings, HwAccelMode, VoteBouncerAction } from '../types';
 
 export function SettingsView() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [jfTest, setJfTest] = useState<string | null>(null);
+  const [plexTest, setPlexTest] = useState<string | null>(null);
 
   useEffect(() => {
     void api.getSettings().then(setSettings);
@@ -37,6 +38,16 @@ export function SettingsView() {
     setJfTest(
       res.ok
         ? `Connected to ${res.serverName ?? 'Jellyfin'} (v${res.version ?? '?'})`
+        : `Connection failed: ${res.error}`,
+    );
+  };
+
+  const handleTestPlex = async () => {
+    setPlexTest('Testing connection…');
+    const res = await api.testPlex(settings.plex_url, settings.plex_token);
+    setPlexTest(
+      res.ok
+        ? `Connected to ${res.serverName ?? 'Plex'} (v${res.version ?? '?'})`
         : `Connection failed: ${res.error}`,
     );
   };
@@ -162,6 +173,69 @@ export function SettingsView() {
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 disabled:opacity-40"
             />
           </div>
+        </div>
+      </div>
+
+      {/* Hardware Acceleration */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+          <Cpu className="h-4 w-4 text-emerald-400" />
+          Hardware Transcoding (GPU Acceleration)
+        </div>
+        <p className="text-xs text-slate-400">
+          Offload live MPEG-TS H.264 encoding to your GPU (e.g. NVIDIA Quadro P1000 via NVENC). Automatically falls back to CPU if hardware encoding is unavailable.
+        </p>
+        <div className="max-w-sm">
+          <label className="block text-xs text-slate-400">Encoder Mode</label>
+          <select
+            value={settings.hw_accel}
+            onChange={(e) => setSettings({ ...settings, hw_accel: e.target.value as HwAccelMode })}
+            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+          >
+            <option value="auto">Auto (Prefer NVIDIA NVENC → VAAPI → CPU)</option>
+            <option value="nvenc">NVIDIA NVENC (h264_nvenc)</option>
+            <option value="vaapi">VAAPI (/dev/dri/renderD128)</option>
+            <option value="cpu">CPU Only (libx264)</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Plex Integration */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+          <Server className="h-4 w-4 text-amber-400" />
+          Plex Media Server (Post-Prime-Time Movies & Playlists)
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs text-slate-400">Plex Server URL</label>
+            <input
+              type="text"
+              value={settings.plex_url}
+              onChange={(e) => setSettings({ ...settings, plex_url: e.target.value })}
+              placeholder="http://192.168.50.50:32400"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">X-Plex-Token</label>
+            <input
+              type="password"
+              value={settings.plex_token}
+              onChange={(e) => setSettings({ ...settings, plex_token: e.target.value })}
+              placeholder="Paste X-Plex-Token"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+            />
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => void handleTestPlex()}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            Test Plex Connection
+          </button>
+          {plexTest && <span className="text-xs text-slate-300">{plexTest}</span>}
         </div>
       </div>
 

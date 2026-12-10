@@ -1,11 +1,22 @@
+import fs from 'node:fs';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { ServerResponse } from 'node:http';
 import type { DB, ScheduleSlotRow } from '../db/index.js';
 import { getCurrentSlot } from './scheduler.js';
 import { buildJellyfinStreamUrl } from './jellyfin.js';
+import { resolvePlexStreamUrl } from './plex.js';
+import { getSettings, type HwAccelMode } from './settings.js';
 
 const execFileAsync = promisify(execFile);
+
+export type ActiveHwAccel = 'nvenc' | 'vaapi' | 'cpu';
+
+export interface HwCapabilities {
+  nvenc: boolean;
+  vaapi: boolean;
+  gpuName: string | null;
+}
 
 export interface ResolvedStreamSource {
   urls: string[];
@@ -14,8 +25,97 @@ export interface ResolvedStreamSource {
 
 export interface StreamerDeps {
   resolveYoutubeUrl?: (videoId: string) => Promise<ResolvedStreamSource>;
+  resolvePlexUrl?: (ratingKey: string) => Promise<string | null>;
   gracePeriodMs?: number;
+  hwCapabilities?: HwCapabilities;
   logger?: { info: (msg: string) => void; warn: (msg: string) => void; error: (msg: string) => void };
+}
+
+/**
+ * Probe whether NVIDIA NVENC or VAAPI hardware encoding actually works in this container.
+ */
+export async function detectHardwareCapabilities(): Promise<HwCapabilities> {
+  let nvenc = false;
+  let vaapi = false;
+  let gpuName: string | null = null;
+
+  try {
+    const { stdout } = await execFileAsync(
+      'nvidia-smi',
+      ['--query-gpu=name', '--format=csv,noheader'],
+      { timeout: 3000 },
+    );
+    const name = stdout.trim().split(/\r?\n/)[0]?.trim();
+    if (name) gpuName = name;
+  } catch {
+    // nvidia-smi not available
+  }
+
+  try {
+    await execFileAsync(
+      'ffmpeg',
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=black:s=256x256:r=30:d=0.1',
+        '-c:v',
+        'h264_nvenc',
+        '-f',
+        'null',
+        '-',
+      ],
+      { timeout: 8000 },
+    );
+    nvenc = true;
+  } catch {
+    nvenc = false;
+  }
+
+  if (fs.existsSync('/dev/dri/renderD128')) {
+    try {
+      await execFileAsync(
+        'ffmpeg',
+        [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-vaapi_device',
+          '/dev/dri/renderD128',
+          '-f',
+          'lavfi',
+          '-i',
+          'color=c=black:s=256x256:r=30:d=0.1',
+          '-vf',
+          'format=nv12,hwupload',
+          '-c:v',
+          'h264_vaapi',
+          '-f',
+          'null',
+          '-',
+        ],
+        { timeout: 8000 },
+      );
+      vaapi = true;
+    } catch {
+      vaapi = false;
+    }
+  }
+
+  return { nvenc, vaapi, gpuName };
+}
+
+export function resolveEffectiveHwAccel(mode: HwAccelMode, caps: HwCapabilities): ActiveHwAccel {
+  if (mode === 'cpu') return 'cpu';
+  if (mode === 'nvenc') return caps.nvenc ? 'nvenc' : 'cpu';
+  if (mode === 'vaapi') return caps.vaapi ? 'vaapi' : 'cpu';
+  // auto
+  if (caps.nvenc) return 'nvenc';
+  if (caps.vaapi) return 'vaapi';
+  return 'cpu';
 }
 
 /**
@@ -47,32 +147,75 @@ export async function defaultResolveYoutubeUrl(videoId: string): Promise<Resolve
 }
 
 /**
- * Build ffmpeg arguments for MPEG-TS output with fast pre-input seeking.
+ * Build ffmpeg arguments for MPEG-TS output with fast pre-input seeking and HW acceleration.
  */
 export function buildFfmpegArgs(params: {
   slot: ScheduleSlotRow | null;
   seekOffsetSec: number;
   remainingSec: number;
   sourceUrls: string[];
+  hwAccel?: ActiveHwAccel;
 }): string[] {
-  const { slot, seekOffsetSec, remainingSec, sourceUrls } = params;
+  const { slot, seekOffsetSec, remainingSec, sourceUrls, hwAccel = 'cpu' } = params;
+
+  const videoEncoderArgs =
+    hwAccel === 'nvenc'
+      ? [
+          '-c:v',
+          'h264_nvenc',
+          '-preset',
+          'p4',
+          '-tune',
+          'll',
+          '-rc',
+          'cbr',
+          '-b:v',
+          '3500k',
+          '-maxrate',
+          '4000k',
+          '-bufsize',
+          '7000k',
+          '-pix_fmt',
+          'yuv420p',
+          '-g',
+          '60',
+        ]
+      : hwAccel === 'vaapi'
+        ? [
+            '-vf',
+            'format=nv12,hwupload',
+            '-c:v',
+            'h264_vaapi',
+            '-b:v',
+            '3500k',
+            '-maxrate',
+            '4000k',
+            '-bufsize',
+            '7000k',
+            '-g',
+            '60',
+          ]
+        : [
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast',
+            '-tune',
+            'zerolatency',
+            '-b:v',
+            '3500k',
+            '-maxrate',
+            '4000k',
+            '-bufsize',
+            '7000k',
+            '-pix_fmt',
+            'yuv420p',
+            '-g',
+            '60',
+          ];
+
   const commonOut = [
-    '-c:v',
-    'libx264',
-    '-preset',
-    'veryfast',
-    '-tune',
-    'zerolatency',
-    '-b:v',
-    '3500k',
-    '-maxrate',
-    '4000k',
-    '-bufsize',
-    '7000k',
-    '-pix_fmt',
-    'yuv420p',
-    '-g',
-    '60',
+    ...videoEncoderArgs,
     '-c:a',
     'aac',
     '-b:a',
@@ -90,6 +233,8 @@ export function buildFfmpegArgs(params: {
     'pipe:1',
   ];
 
+  const preInputArgs = hwAccel === 'vaapi' ? ['-vaapi_device', '/dev/dri/renderD128'] : [];
+
   // Maintenance or empty channel slate
   if (!slot || slot.item_type === 'maintenance' || sourceUrls.length === 0) {
     const slateDuration = Math.max(10, Math.min(remainingSec || 60, 3600));
@@ -97,6 +242,7 @@ export function buildFfmpegArgs(params: {
       '-hide_banner',
       '-loglevel',
       'error',
+      ...preInputArgs,
       '-re',
       '-f',
       'lavfi',
@@ -111,7 +257,7 @@ export function buildFfmpegArgs(params: {
     ];
   }
 
-  const args: string[] = ['-hide_banner', '-loglevel', 'error', '-re'];
+  const args: string[] = ['-hide_banner', '-loglevel', 'error', ...preInputArgs, '-re'];
   const seekStr = String(Math.max(0, Math.floor(seekOffsetSec)));
 
   if (sourceUrls.length >= 2) {
@@ -169,6 +315,8 @@ class ChannelStreamSession {
   readonly channelId: number;
   private readonly db: DB;
   private readonly resolveYoutubeUrl: (videoId: string) => Promise<ResolvedStreamSource>;
+  private readonly resolvePlexUrl: (ratingKey: string) => Promise<string | null>;
+  private readonly getActiveHwAccel: () => ActiveHwAccel;
   private readonly gracePeriodMs: number;
   private readonly logger: NonNullable<StreamerDeps['logger']>;
   private readonly onEmpty: (channelId: number) => void;
@@ -183,11 +331,14 @@ class ChannelStreamSession {
     channelId: number,
     db: DB,
     deps: StreamerDeps,
+    getActiveHwAccel: () => ActiveHwAccel,
     onEmpty: (channelId: number) => void,
   ) {
     this.channelId = channelId;
     this.db = db;
     this.resolveYoutubeUrl = deps.resolveYoutubeUrl ?? defaultResolveYoutubeUrl;
+    this.resolvePlexUrl = deps.resolvePlexUrl ?? ((key) => resolvePlexStreamUrl(db, key));
+    this.getActiveHwAccel = getActiveHwAccel;
     this.gracePeriodMs = deps.gracePeriodMs ?? 5000;
     this.logger = deps.logger ?? {
       info: (m) => console.log(`[streamer] ${m}`),
@@ -232,7 +383,7 @@ class ChannelStreamSession {
     }
   }
 
-  private async playNextSegment(): Promise<void> {
+  private async playNextSegment(forceCpuFallback = false): Promise<void> {
     if (this.stopped || this.viewers.size === 0) return;
     this.starting = true;
 
@@ -271,6 +422,14 @@ class ChannelStreamSession {
             this.logger.warn(`Channel ${this.channelId}: Jellyfin URL/API key missing for ${slot.external_id}`);
             remainingSec = 15;
           }
+        } else if (slot.item_type === 'plex_movie') {
+          const plexUrl = await this.resolvePlexUrl(slot.external_id);
+          if (plexUrl) {
+            sourceUrls = [plexUrl];
+          } else {
+            this.logger.warn(`Channel ${this.channelId}: Plex stream resolution failed for ${slot.external_id}`);
+            remainingSec = 15;
+          }
         }
       }
 
@@ -279,9 +438,11 @@ class ChannelStreamSession {
         return;
       }
 
-      const args = buildFfmpegArgs({ slot, seekOffsetSec, remainingSec, sourceUrls });
+      const hwAccel: ActiveHwAccel = forceCpuFallback ? 'cpu' : this.getActiveHwAccel();
+      const args = buildFfmpegArgs({ slot, seekOffsetSec, remainingSec, sourceUrls, hwAccel });
+      const startedAt = Date.now();
       this.logger.info(
-        `Channel ${this.channelId}: starting segment "${slot?.title ?? 'Standby Slate'}" seek=${seekOffsetSec}s rem=${remainingSec}s`,
+        `Channel ${this.channelId}: starting segment "${slot?.title ?? 'Standby Slate'}" hw=${hwAccel} seek=${seekOffsetSec}s rem=${remainingSec}s`,
       );
 
       const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -306,6 +467,20 @@ class ChannelStreamSession {
           this.ffmpeg = null;
         }
         if (!this.stopped && this.viewers.size > 0) {
+          const ranMs = Date.now() - startedAt;
+          const quickHwFailure = code !== 0 && hwAccel !== 'cpu' && ranMs < 5000;
+          if (quickHwFailure) {
+            this.logger.warn(
+              `Channel ${this.channelId}: ${hwAccel} exited quickly (code=${code}); retrying segment on CPU`,
+            );
+            setTimeout(() => {
+              if (!this.stopped && this.viewers.size > 0 && !this.ffmpeg && !this.starting) {
+                void this.playNextSegment(true);
+              }
+            }, 250);
+            return;
+          }
+
           const delay = code === 0 ? 150 : 2000;
           this.logger.info(
             `Channel ${this.channelId}: segment ended (code=${code}, signal=${signal}); advancing in ${delay}ms`,
@@ -359,18 +534,43 @@ class ChannelStreamSession {
 
 export class StreamManager {
   private sessions = new Map<number, ChannelStreamSession>();
+  private hwCaps: HwCapabilities;
 
   constructor(
     private readonly db: DB,
     private readonly deps: StreamerDeps = {},
-  ) {}
+  ) {
+    this.hwCaps = deps.hwCapabilities ?? { nvenc: false, vaapi: false, gpuName: null };
+  }
+
+  async initHardware(): Promise<HwCapabilities> {
+    if (!this.deps.hwCapabilities) {
+      this.hwCaps = await detectHardwareCapabilities();
+    }
+    return this.hwCaps;
+  }
+
+  getHardwareInfo(): { capabilities: HwCapabilities; active: ActiveHwAccel; configured: HwAccelMode } {
+    const configured = getSettings(this.db).hw_accel;
+    return {
+      capabilities: this.hwCaps,
+      configured,
+      active: resolveEffectiveHwAccel(configured, this.hwCaps),
+    };
+  }
 
   attachViewer(channelId: number, res: ServerResponse): void {
     let session = this.sessions.get(channelId);
     if (!session) {
-      session = new ChannelStreamSession(channelId, this.db, this.deps, (id) => {
-        this.sessions.delete(id);
-      });
+      session = new ChannelStreamSession(
+        channelId,
+        this.db,
+        this.deps,
+        () => this.getHardwareInfo().active,
+        (id) => {
+          this.sessions.delete(id);
+        },
+      );
       this.sessions.set(channelId, session);
     }
     session.addViewer(res);

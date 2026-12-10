@@ -1,5 +1,12 @@
 export type VoteBouncerAction = 'block' | 'graveyard' | 'allow';
-export type PostPrimeSource = 'off' | 'library_genre' | 'playlist' | 'yt_longform';
+export type HwAccelMode = 'auto' | 'nvenc' | 'vaapi' | 'cpu';
+export type PostPrimeSource =
+  | 'off'
+  | 'library_genre'
+  | 'playlist'
+  | 'plex_library_genre'
+  | 'plex_playlist'
+  | 'yt_longform';
 
 export interface AppSettings {
   maintenance_enabled: boolean;
@@ -10,6 +17,9 @@ export interface AppSettings {
   graveyard_start_hour: string;
   jellyfin_url: string;
   jellyfin_api_key: string;
+  plex_url: string;
+  plex_token: string;
+  hw_accel: HwAccelMode;
 }
 
 export interface YoutubeSource {
@@ -52,7 +62,7 @@ export interface TvChannel {
 export interface ScheduleSlot {
   id: number;
   tv_channel_id: number;
-  item_type: 'youtube' | 'jellyfin_movie' | 'maintenance';
+  item_type: 'youtube' | 'jellyfin_movie' | 'plex_movie' | 'maintenance';
   external_id: string;
   title: string;
   description: string | null;
@@ -64,6 +74,15 @@ export interface ScheduleSlot {
 
 export interface StatusResponse {
   now: string;
+  hardware?: {
+    configured: HwAccelMode;
+    active: 'nvenc' | 'vaapi' | 'cpu';
+    capabilities: {
+      nvenc: boolean;
+      vaapi: boolean;
+      gpuName: string | null;
+    };
+  };
   stats: {
     totalChannels: number;
     totalSources: number;

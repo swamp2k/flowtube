@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildServer } from '../src/index.js';
-import { buildFfmpegArgs } from '../src/services/streamer.js';
+import { buildFfmpegArgs, resolveEffectiveHwAccel } from '../src/services/streamer.js';
 
 describe('Tuner, HDHomeRun, and REST API endpoints', () => {
   it('serves M3U, XMLTV, HDHomeRun discovery/lineup, and CRUD API', async () => {
@@ -98,5 +98,21 @@ describe('Tuner, HDHomeRun, and REST API endpoints', () => {
     expect(args[ssIndices[0] + 1]).toBe('245');
     expect(args).toContain('mpegts');
     expect(args).toContain('pipe:1');
+  });
+
+  it('uses h264_nvenc when NVENC hardware acceleration is active', () => {
+    expect(resolveEffectiveHwAccel('auto', { nvenc: true, vaapi: true, gpuName: 'Quadro P1000' })).toBe('nvenc');
+    expect(resolveEffectiveHwAccel('auto', { nvenc: false, vaapi: true, gpuName: null })).toBe('vaapi');
+    expect(resolveEffectiveHwAccel('cpu', { nvenc: true, vaapi: true, gpuName: 'Quadro P1000' })).toBe('cpu');
+
+    const args = buildFfmpegArgs({
+      slot: null,
+      seekOffsetSec: 0,
+      remainingSec: 30,
+      sourceUrls: [],
+      hwAccel: 'nvenc',
+    });
+    expect(args).toContain('h264_nvenc');
+    expect(args).not.toContain('libx264');
   });
 });

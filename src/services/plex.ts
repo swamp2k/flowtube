@@ -1,0 +1,268 @@
+import type { DB } from '../db/index.js';
+import { getSettings } from './settings.js';
+
+export interface PlexLibrary {
+  id: string;
+  name: string;
+  type: string;
+}
+
+export interface PlexPlaylist {
+  id: string;
+  name: string;
+}
+
+export interface PlexMovieItem {
+  id: string; // ratingKey
+  title: string;
+  description: string;
+  durationSec: number;
+  thumbnailUrl: string;
+}
+
+function getPlexAuth(db: DB): { url: string; token: string } | null {
+  const settings = getSettings(db);
+  if (!settings.plex_url || !settings.plex_token) return null;
+  return { url: settings.plex_url, token: settings.plex_token };
+}
+
+function plexHeaders(token: string): Record<string, string> {
+  return {
+    'X-Plex-Token': token,
+    Accept: 'application/json',
+  };
+}
+
+export async function testPlexConnection(
+  url: string,
+  token: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ ok: boolean; serverName?: string; version?: string; error?: string }> {
+  const base = url.replace(/\/+$/, '');
+  if (!base || !token) return { ok: false, error: 'Plex URL and X-Plex-Token are required.' };
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const res = await fetchFn(`${base}/`, {
+      signal: controller.signal,
+      headers: plexHeaders(token),
+    });
+    clearTimeout(timer);
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const data = (await res.json()) as {
+      MediaContainer?: { friendlyName?: string; version?: string };
+    };
+    return {
+      ok: true,
+      serverName: data.MediaContainer?.friendlyName,
+      version: data.MediaContainer?.version,
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function listPlexLibraries(
+  db: DB,
+  fetchFn: typeof fetch = fetch,
+): Promise<PlexLibrary[]> {
+  const auth = getPlexAuth(db);
+  if (!auth) return [];
+  try {
+    const res = await fetchFn(`${auth.url}/library/sections`, {
+      headers: plexHeaders(auth.token),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      MediaContainer?: { Directory?: Array<{ key?: string; title?: string; type?: string }> };
+    };
+    return (data.MediaContainer?.Directory ?? [])
+      .filter((d) => d.key && d.title && (d.type === 'movie' || d.type === 'show'))
+      .map((d) => ({ id: d.key!, name: d.title!, type: d.type ?? 'movie' }));
+  } catch {
+    return [];
+  }
+}
+
+export async function listPlexGenres(
+  db: DB,
+  libraryId?: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<string[]> {
+  const auth = getPlexAuth(db);
+  if (!auth) return [];
+  try {
+    let sectionIds: string[] = [];
+    if (libraryId) {
+      sectionIds = [libraryId];
+    } else {
+      const libs = await listPlexLibraries(db, fetchFn);
+      sectionIds = libs.filter((l) => l.type === 'movie').map((l) => l.id);
+    }
+
+    const genres = new Set<string>();
+    for (const sid of sectionIds) {
+      const res = await fetchFn(`${auth.url}/library/sections/${encodeURIComponent(sid)}/genre`, {
+        headers: plexHeaders(auth.token),
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as {
+        MediaContainer?: { Directory?: Array<{ title?: string }> };
+      };
+      for (const d of data.MediaContainer?.Directory ?? []) {
+        if (d.title) genres.add(d.title);
+      }
+    }
+    return [...genres].sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
+export async function listPlexPlaylists(
+  db: DB,
+  fetchFn: typeof fetch = fetch,
+): Promise<PlexPlaylist[]> {
+  const auth = getPlexAuth(db);
+  if (!auth) return [];
+  try {
+    const res = await fetchFn(`${auth.url}/playlists?playlistType=video`, {
+      headers: plexHeaders(auth.token),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      MediaContainer?: { Metadata?: Array<{ ratingKey?: string; title?: string }> };
+    };
+    return (data.MediaContainer?.Metadata ?? [])
+      .filter((p) => p.ratingKey && p.title)
+      .map((p) => ({ id: p.ratingKey!, name: p.title! }));
+  } catch {
+    return [];
+  }
+}
+
+interface PlexMetadataItem {
+  ratingKey?: string;
+  title?: string;
+  summary?: string;
+  duration?: number;
+  thumb?: string;
+  Genre?: Array<{ tag?: string }>;
+  Media?: Array<{ Part?: Array<{ key?: string }> }>;
+}
+
+function mapPlexItems(
+  items: PlexMetadataItem[],
+  auth: { url: string; token: string },
+): PlexMovieItem[] {
+  return items
+    .filter((i) => i.ratingKey && i.title && i.duration && i.duration > 0)
+    .map((i) => ({
+      id: i.ratingKey!,
+      title: i.title!,
+      description: i.summary ?? '',
+      durationSec: Math.max(60, Math.round(i.duration! / 1000)),
+      thumbnailUrl: i.thumb
+        ? `${auth.url}${i.thumb}?X-Plex-Token=${encodeURIComponent(auth.token)}`
+        : '',
+    }));
+}
+
+export async function fetchPlexMoviesByLibraryGenre(
+  db: DB,
+  libraryId: string,
+  genre: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<PlexMovieItem[]> {
+  const auth = getPlexAuth(db);
+  if (!auth) return [];
+  try {
+    let targetLibraryId = libraryId;
+    if (!targetLibraryId) {
+      const libs = await listPlexLibraries(db, fetchFn);
+      targetLibraryId = libs.find((l) => l.type === 'movie')?.id ?? libs[0]?.id ?? '';
+    }
+    if (!targetLibraryId) return [];
+
+    // Resolve genre key if a genre name was supplied
+    const qs = new URLSearchParams({ type: '1', sort: 'random' });
+    if (genre) {
+      const genreRes = await fetchFn(
+        `${auth.url}/library/sections/${encodeURIComponent(targetLibraryId)}/genre`,
+        { headers: plexHeaders(auth.token) },
+      );
+      if (genreRes.ok) {
+        const gData = (await genreRes.json()) as {
+          MediaContainer?: { Directory?: Array<{ key?: string; title?: string }> };
+        };
+        const match = (gData.MediaContainer?.Directory ?? []).find(
+          (d) => d.title?.toLowerCase() === genre.toLowerCase() || d.key === genre,
+        );
+        if (match?.key) {
+          qs.set('genre', match.key);
+        }
+      }
+    }
+
+    const res = await fetchFn(
+      `${auth.url}/library/sections/${encodeURIComponent(targetLibraryId)}/all?${qs.toString()}`,
+      { headers: plexHeaders(auth.token) },
+    );
+    if (!res.ok) return [];
+    const data = (await res.json()) as { MediaContainer?: { Metadata?: PlexMetadataItem[] } };
+    let items = data.MediaContainer?.Metadata ?? [];
+
+    // If genre key lookup didn't filter server-side, filter client-side by Genre tag
+    if (genre && !qs.has('genre')) {
+      const lower = genre.toLowerCase();
+      items = items.filter((m) => (m.Genre ?? []).some((g) => g.tag?.toLowerCase() === lower));
+    }
+
+    return mapPlexItems(items.slice(0, 25), auth);
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchPlexPlaylistItems(
+  db: DB,
+  playlistId: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<PlexMovieItem[]> {
+  const auth = getPlexAuth(db);
+  if (!auth || !playlistId) return [];
+  try {
+    const res = await fetchFn(`${auth.url}/playlists/${encodeURIComponent(playlistId)}/items`, {
+      headers: plexHeaders(auth.token),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { MediaContainer?: { Metadata?: PlexMetadataItem[] } };
+    return mapPlexItems(data.MediaContainer?.Metadata ?? [], auth);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Resolve direct original-file stream URL for a Plex item by ratingKey.
+ */
+export async function resolvePlexStreamUrl(
+  db: DB,
+  ratingKey: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<string | null> {
+  const auth = getPlexAuth(db);
+  if (!auth || !ratingKey) return null;
+  try {
+    const res = await fetchFn(`${auth.url}/library/metadata/${encodeURIComponent(ratingKey)}`, {
+      headers: plexHeaders(auth.token),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { MediaContainer?: { Metadata?: PlexMetadataItem[] } };
+    const partKey = data.MediaContainer?.Metadata?.[0]?.Media?.[0]?.Part?.[0]?.key;
+    if (!partKey) return null;
+    return `${auth.url}${partKey}?X-Plex-Token=${encodeURIComponent(auth.token)}`;
+  } catch {
+    return null;
+  }
+}

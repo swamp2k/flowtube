@@ -6,6 +6,10 @@ import {
   type JellyfinMovieItem,
 } from './jellyfin.js';
 import {
+  fetchPlexMoviesByLibraryGenre,
+  fetchPlexPlaylistItems,
+} from './plex.js';
+import {
   isTimeInRange,
   localMinutesOfDay,
   nextOccurrenceOfHHMM,
@@ -90,20 +94,31 @@ export async function rebuildChannelSchedule(
     )
     .all(channel.id) as VideoRow[];
 
-  // Pre-fetch Jellyfin pool if post-prime-time uses Jellyfin
-  let jellyfinPool: JellyfinMovieItem[] = [];
-  if (channel.post_prime_source === 'library_genre' || channel.post_prime_source === 'playlist') {
-    const cfg = parsePostPrimeConfig(channel.post_prime_config);
-    if (channel.post_prime_source === 'library_genre') {
-      jellyfinPool = await fetchJellyfinMoviesByLibraryGenre(
-        db,
-        cfg.library_id ?? '',
-        cfg.genre ?? '',
-        fetchFn,
-      );
-    } else if (channel.post_prime_source === 'playlist' && cfg.playlist_id) {
-      jellyfinPool = await fetchJellyfinPlaylistItems(db, cfg.playlist_id, fetchFn);
-    }
+  // Pre-fetch Jellyfin or Plex movie pool if post-prime-time uses a media server
+  let moviePool: JellyfinMovieItem[] = [];
+  let movieItemType: 'jellyfin_movie' | 'plex_movie' = 'jellyfin_movie';
+  const cfg = parsePostPrimeConfig(channel.post_prime_config);
+
+  if (channel.post_prime_source === 'library_genre') {
+    moviePool = await fetchJellyfinMoviesByLibraryGenre(
+      db,
+      cfg.library_id ?? '',
+      cfg.genre ?? '',
+      fetchFn,
+    );
+  } else if (channel.post_prime_source === 'playlist' && cfg.playlist_id) {
+    moviePool = await fetchJellyfinPlaylistItems(db, cfg.playlist_id, fetchFn);
+  } else if (channel.post_prime_source === 'plex_library_genre') {
+    movieItemType = 'plex_movie';
+    moviePool = await fetchPlexMoviesByLibraryGenre(
+      db,
+      cfg.library_id ?? '',
+      cfg.genre ?? '',
+      fetchFn,
+    );
+  } else if (channel.post_prime_source === 'plex_playlist' && cfg.playlist_id) {
+    movieItemType = 'plex_movie';
+    moviePool = await fetchPlexPlaylistItems(db, cfg.playlist_id, fetchFn);
   }
 
   // Determine starting cursor
@@ -177,13 +192,19 @@ export async function rebuildChannelSchedule(
       channel.post_prime_source !== 'off' &&
       isTimeInRange(minOfDay, channel.post_prime_start, postPrimeEndHHMM);
 
-    if (inPostPrime && (channel.post_prime_source === 'library_genre' || channel.post_prime_source === 'playlist')) {
-      const movie = pickNextMovie(jellyfinPool, usedMovieCounts, lastExternalId, channel, cursor, settings);
+    if (
+      inPostPrime &&
+      (channel.post_prime_source === 'library_genre' ||
+        channel.post_prime_source === 'playlist' ||
+        channel.post_prime_source === 'plex_library_genre' ||
+        channel.post_prime_source === 'plex_playlist')
+    ) {
+      const movie = pickNextMovie(moviePool, usedMovieCounts, lastExternalId, channel, cursor, settings);
       if (movie) {
         const end = new Date(cursor.getTime() + movie.durationSec * 1000);
         newSlots.push({
           tv_channel_id: channel.id,
-          item_type: 'jellyfin_movie',
+          item_type: movieItemType,
           external_id: movie.id,
           title: movie.title,
           description: movie.description,

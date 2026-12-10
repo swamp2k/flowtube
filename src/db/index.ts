@@ -19,7 +19,13 @@ export interface TvChannelRow {
   channel_number: number;
   name: string;
   logo_url: string | null;
-  post_prime_source: 'off' | 'library_genre' | 'playlist' | 'yt_longform';
+  post_prime_source:
+    | 'off'
+    | 'library_genre'
+    | 'playlist'
+    | 'plex_library_genre'
+    | 'plex_playlist'
+    | 'yt_longform';
   post_prime_config: string;
   post_prime_start: string;
   allow_movie_overrun: number;
@@ -54,7 +60,7 @@ export interface VideoRow {
 export interface ScheduleSlotRow {
   id: number;
   tv_channel_id: number;
-  item_type: 'youtube' | 'jellyfin_movie' | 'maintenance';
+  item_type: 'youtube' | 'jellyfin_movie' | 'plex_movie' | 'maintenance';
   external_id: string;
   title: string;
   description: string | null;

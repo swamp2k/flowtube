@@ -119,4 +119,62 @@ describe('Channel & Scheduling Engine', () => {
 
     db.close();
   });
+
+  it('schedules post-prime-time Plex movies with overrun protection', async () => {
+    const db = openDatabase(':memory:');
+    updateSettings(db, {
+      plex_url: 'http://192.168.50.50:32400',
+      plex_token: 'plex-test-token',
+      maintenance_enabled: true,
+      maintenance_start: '04:00',
+      maintenance_end: '05:00',
+    });
+
+    db.prepare(
+      `INSERT INTO tv_channels (channel_number, name, post_prime_source, post_prime_config, post_prime_start, allow_movie_overrun)
+       VALUES (103, 'Plex Late Night', 'plex_library_genre', '{"library_id":"1","genre":"Sci-Fi"}', '03:00', 1)`,
+    ).run();
+
+    const mockFetch = (async (url: string) => {
+      if (url.includes('/genre')) {
+        return {
+          ok: true,
+          json: async () => ({ MediaContainer: { Directory: [{ key: '42', title: 'Sci-Fi' }] } }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({
+          MediaContainer: {
+            Metadata: [
+              {
+                ratingKey: '999',
+                title: 'Arrival',
+                summary: 'First contact sci-fi',
+                duration: 5400 * 1000,
+                thumb: '/library/metadata/999/thumb/1',
+              },
+            ],
+          },
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    const start = new Date();
+    start.setHours(3, 0, 0, 0);
+
+    await rebuildAllSchedules(db, { now: start, horizonHours: 4, fetchFn: mockFetch });
+
+    const slots = db
+      .prepare('SELECT * FROM schedule_slots WHERE tv_channel_id = 1 ORDER BY start_time ASC')
+      .all() as ScheduleSlotRow[];
+
+    expect(slots[0].item_type).toBe('plex_movie');
+    expect(slots[0].external_id).toBe('999');
+    expect(slots[0].title).toBe('Arrival');
+    expect(slots[0].duration_sec).toBe(5400);
+    expect(slots[1].item_type).toBe('maintenance');
+
+    db.close();
+  });
 });

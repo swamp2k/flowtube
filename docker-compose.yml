@@ -3,6 +3,7 @@ services:
     build: .
     container_name: flowtube
     restart: unless-stopped
+    runtime: nvidia
     ports:
       - "8484:8484"
     environment:
@@ -11,10 +12,9 @@ services:
       - PGID=100
       - DB_PATH=/data/flowtube.db
       - CACHE_DIR=/tmp/flowtube-cache
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
     volumes:
       - /mnt/user/appdata/flowtube:/data
     tmpfs:
       - /tmp/flowtube-cache:size=2G
-    # Optional: Uncomment if you later want hardware transcoding via Intel QuickSync or NVIDIA
-    # devices:
-    #   - /dev/dri:/dev/dri
