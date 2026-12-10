@@ -87,7 +87,9 @@ export function getSettings(db: DB): AppSettings {
         ? process.env.ANTHROPIC_API_KEY
         : llmProvider === 'gemini'
           ? process.env.GEMINI_API_KEY
-          : undefined;
+          : llmProvider === 'paseo'
+            ? process.env.PASEO_PASSWORD
+            : undefined;
   const envApiKey = process.env.LLM_API_KEY || providerEnvKey || '';
 
   return {

@@ -117,9 +117,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
-  testPaseo: (host: string) =>
+  testPaseo: (host: string, password = '') =>
     request<{ ok: boolean; daemonVersion?: string; providers?: string[]; error?: string }>(
       '/api/llm/paseo/test',
-      { method: 'POST', body: JSON.stringify({ host }) },
+      { method: 'POST', body: JSON.stringify({ host, password }) },
     ),
 };

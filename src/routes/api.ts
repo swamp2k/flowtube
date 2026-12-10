@@ -558,9 +558,10 @@ export function registerApiRoutes(
   app.get('/api/plex/playlists', async () => listPlexPlaylists(db));
 
   // Paseo daemon connectivity check (when using Paseo subscription-backed LLM provider)
-  app.post<{ Body: { host?: string } }>('/api/llm/paseo/test', async (req) => {
+  app.post<{ Body: { host?: string; password?: string } }>('/api/llm/paseo/test', async (req) => {
     const settings = getSettings(db);
     const host = req.body?.host ?? settings.llm_base_url;
-    return await testPaseoConnection(host);
+    const password = req.body?.password ?? settings.llm_api_key;
+    return await testPaseoConnection(host, password);
   });
 }

@@ -120,14 +120,15 @@ describe('Part A: Milestone 1 & 2 Review Fixes', () => {
     updateSettings(db, {
       llm_provider: 'paseo',
       llm_base_url: 'http://192.168.50.50:6767/',
+      llm_api_key: 'my-paseo-pass',
       llm_model: 'antigravity/gemini-4-neon',
     });
 
     expect(normalizePaseoHost('http://192.168.50.50:6767/')).toBe('192.168.50.50:6767');
 
-    const executedCmds: string[][] = [];
-    const mockPaseoExec: PaseoExecFn = async (args) => {
-      executedCmds.push(args);
+    const executedCmds: Array<{ args: string[]; env?: Record<string, string> }> = [];
+    const mockPaseoExec: PaseoExecFn = async (args, _timeout, env) => {
+      executedCmds.push({ args, env });
       if (args.includes('status')) {
         return JSON.stringify({
           daemonVersion: '0.18.2',
@@ -157,7 +158,7 @@ describe('Part A: Milestone 1 & 2 Review Fixes', () => {
       return '{}';
     };
 
-    const status = await testPaseoConnection('http://192.168.50.50:6767', mockPaseoExec);
+    const status = await testPaseoConnection('http://192.168.50.50:6767', 'my-paseo-pass', mockPaseoExec);
     expect(status).toEqual({ ok: true, daemonVersion: '0.18.2', providers: ['antigravity'] });
 
     const res = await callLlmJson<Record<string, string>>(db, {
@@ -167,11 +168,19 @@ describe('Part A: Milestone 1 & 2 Review Fixes', () => {
     });
     expect(res).toEqual({ ok: true, data: { vid_1: 'Clean TV Title' } });
 
-    // Verify background workspace creation, run with normalized host & model, logs read, and cleanup
-    expect(executedCmds.some((c) => c.includes('--host') && c.includes('192.168.50.50:6767') && c.includes('--background'))).toBe(true);
-    expect(executedCmds.some((c) => c.includes('run') && c.includes('antigravity/gemini-4-neon'))).toBe(true);
-    expect(executedCmds.some((c) => c.includes('delete') && c.includes('agt_ephemeral_1'))).toBe(true);
-    expect(executedCmds.some((c) => c.includes('archive') && c.includes('wks_ephemeral_1'))).toBe(true);
+    // Verify background workspace creation, PASEO_PASSWORD forwarding, run, logs, and cleanup
+    expect(
+      executedCmds.some(
+        (c) =>
+          c.args.includes('--host') &&
+          c.args.includes('192.168.50.50:6767') &&
+          c.args.includes('--background') &&
+          c.env?.PASEO_PASSWORD === 'my-paseo-pass',
+      ),
+    ).toBe(true);
+    expect(executedCmds.some((c) => c.args.includes('run') && c.args.includes('antigravity/gemini-4-neon'))).toBe(true);
+    expect(executedCmds.some((c) => c.args.includes('delete') && c.args.includes('agt_ephemeral_1'))).toBe(true);
+    expect(executedCmds.some((c) => c.args.includes('archive') && c.args.includes('wks_ephemeral_1'))).toBe(true);
 
     db.close();
   });

@@ -58,7 +58,7 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
 
   const handleTestPaseo = async () => {
     setPaseoTest('Testing Paseo daemon…');
-    const res = await api.testPaseo(settings.llm_base_url);
+    const res = await api.testPaseo(settings.llm_base_url, settings.llm_api_key);
     setPaseoTest(
       res.ok
         ? `Connected to Paseo v${res.daemonVersion ?? '?'} (available: ${(res.providers ?? []).join(', ') || 'none'})`
@@ -262,20 +262,26 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 disabled:opacity-40"
             />
           </div>
-          {settings.llm_provider !== 'paseo' && (
-            <div>
-              <label className="block text-xs text-slate-400">API Key</label>
-              <input
-                type="password"
-                value={settings.llm_api_key}
-                disabled={settings.llm_provider === 'disabled'}
-                onChange={(e) => setSettings({ ...settings, llm_api_key: e.target.value })}
-                placeholder="Or set LLM_API_KEY env var"
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 disabled:opacity-40"
-              />
-            </div>
-          )}
-          <div className={settings.llm_provider === 'paseo' ? 'sm:col-span-2' : ''}>
+          <div>
+            <label className="block text-xs text-slate-400">
+              {settings.llm_provider === 'paseo'
+                ? 'Paseo Daemon Password (if required — or PASEO_PASSWORD env)'
+                : 'API Key'}
+            </label>
+            <input
+              type="password"
+              value={settings.llm_api_key}
+              disabled={settings.llm_provider === 'disabled'}
+              onChange={(e) => setSettings({ ...settings, llm_api_key: e.target.value })}
+              placeholder={
+                settings.llm_provider === 'paseo'
+                  ? 'Leave blank if daemon has no password'
+                  : 'Or set LLM_API_KEY env var'
+              }
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 disabled:opacity-40"
+            />
+          </div>
+          <div>
             <label className="block text-xs text-slate-400">
               {settings.llm_provider === 'paseo'
                 ? 'Paseo Daemon Host (e.g. 192.168.50.50:6767 or PASEO_HOST env)'

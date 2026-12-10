@@ -5,7 +5,11 @@ import { getSettings, type LlmProvider } from './settings.js';
 
 const execFileAsync = promisify(execFile);
 
-export type PaseoExecFn = (args: string[], timeoutMs: number) => Promise<string>;
+export type PaseoExecFn = (
+  args: string[],
+  timeoutMs: number,
+  extraEnv?: Record<string, string>,
+) => Promise<string>;
 
 export interface LlmJsonRequest {
   systemPrompt: string;
@@ -27,10 +31,11 @@ const DEFAULT_MODELS: Record<Exclude<LlmProvider, 'disabled'>, string> = {
   paseo: 'antigravity',
 };
 
-const defaultPaseoExec: PaseoExecFn = async (args, timeoutMs) => {
+const defaultPaseoExec: PaseoExecFn = async (args, timeoutMs, extraEnv) => {
   const { stdout } = await execFileAsync('paseo', args, {
     timeout: timeoutMs,
     maxBuffer: 10 * 1024 * 1024,
+    env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
   });
   return stdout;
 };
@@ -78,14 +83,16 @@ export function normalizePaseoHost(raw: string): string {
  */
 export async function testPaseoConnection(
   host: string,
+  password = '',
   paseoExecFn: PaseoExecFn = defaultPaseoExec,
 ): Promise<{ ok: boolean; daemonVersion?: string; providers?: string[]; error?: string }> {
   const normalized = normalizePaseoHost(host);
   if (!normalized) {
     return { ok: false, error: 'Paseo daemon host is required (e.g. 192.168.50.50:6767).' };
   }
+  const extraEnv = password.trim() ? { PASEO_PASSWORD: password.trim() } : undefined;
   try {
-    const out = await paseoExecFn(['--host', normalized, 'status', '--json'], 10_000);
+    const out = await paseoExecFn(['--host', normalized, 'status', '--json'], 10_000, extraEnv);
     const data = parseLlmJson<{
       daemonVersion?: string;
       connectedDaemon?: string;
@@ -106,17 +113,20 @@ export async function testPaseoConnection(
 
 async function callPaseoLlmJson<T>(params: {
   host: string;
+  password: string;
   providerModel: string;
   systemPrompt: string;
   userPrompt: string;
   timeoutMs: number;
   paseoExecFn: PaseoExecFn;
 }): Promise<LlmJsonResult<T>> {
-  const { host, providerModel, systemPrompt, userPrompt, timeoutMs, paseoExecFn } = params;
+  const { host, password, providerModel, systemPrompt, userPrompt, timeoutMs, paseoExecFn } = params;
   const normalizedHost = normalizePaseoHost(host);
   if (!normalizedHost) {
     return { ok: false, error: 'Paseo daemon host is not configured', disabled: true };
   }
+
+  const extraEnv = password.trim() ? { PASEO_PASSWORD: password.trim() } : undefined;
 
   // Paseo agent runs need a little extra startup headroom compared to raw HTTP API calls
   const effectiveTimeoutMs = Math.max(timeoutMs, 60_000);
@@ -143,6 +153,7 @@ async function callPaseoLlmJson<T>(params: {
         '--json',
       ],
       15_000,
+      extraEnv,
     );
     const wsData = parseLlmJson<{ id?: string; workspaceId?: string; workspace?: { id?: string } }>(wsOut);
     workspaceId = wsData.id || wsData.workspaceId || wsData.workspace?.id || '';
@@ -171,7 +182,7 @@ async function callPaseoLlmJson<T>(params: {
       combinedPrompt,
     ];
 
-    const runOut = await paseoExecFn(runArgs, effectiveTimeoutMs + 10_000);
+    const runOut = await paseoExecFn(runArgs, effectiveTimeoutMs + 10_000, extraEnv);
     const runData = parseLlmJson<{ agentId?: string; id?: string; status?: string }>(runOut);
     agentId = runData.agentId || runData.id || '';
     if (!agentId) {
@@ -182,6 +193,7 @@ async function callPaseoLlmJson<T>(params: {
     const logsOut = await paseoExecFn(
       ['--host', normalizedHost, 'logs', agentId, '--json'],
       15_000,
+      extraEnv,
     );
     const logsData = parseLlmJson<{
       items?: Array<{ type?: string; text?: string }>;
@@ -203,14 +215,14 @@ async function callPaseoLlmJson<T>(params: {
     // 4. Clean up ephemeral agent & hidden background workspace
     if (agentId) {
       try {
-        await paseoExecFn(['--host', normalizedHost, 'delete', agentId], 10_000);
+        await paseoExecFn(['--host', normalizedHost, 'delete', agentId], 10_000, extraEnv);
       } catch {
         // best-effort cleanup
       }
     }
     if (workspaceId) {
       try {
-        await paseoExecFn(['--host', normalizedHost, 'workspace', 'archive', workspaceId], 10_000);
+        await paseoExecFn(['--host', normalizedHost, 'workspace', 'archive', workspaceId], 10_000, extraEnv);
       } catch {
         // best-effort cleanup
       }
@@ -239,10 +251,11 @@ export async function callLlmJson<T>(
   const temperature = req.temperature ?? 0.2;
   const maxTokens = req.maxTokens ?? 2048;
 
-  // Subscription-backed Paseo daemon provider (CLI-based, no API key required)
+  // Subscription-backed Paseo daemon provider (CLI-based, uses optional PASEO_PASSWORD)
   if (provider === 'paseo') {
     return await callPaseoLlmJson<T>({
       host: settings.llm_base_url,
+      password: settings.llm_api_key,
       providerModel: model,
       systemPrompt: req.systemPrompt,
       userPrompt: req.userPrompt,
