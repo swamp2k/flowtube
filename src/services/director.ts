@@ -229,7 +229,17 @@ export async function proposeInitialLineup(
     };
   }
 
-  const userPrompt = `Here are the viewer's ${enrichment.totalEnabled} enabled YouTube subscriptions (${enrichment.polledCount} have been polled for recent videos so far). Design the cable TV lineup as strict JSON:\n\n${JSON.stringify(enrichment.subscriptions, null, 2)}`;
+  // Compact representation for large libraries (>100 subs) so the Director responds quickly
+  const maxTitlesPerSub = enrichment.totalEnabled > 100 ? 3 : 5;
+  const compactSubs = enrichment.subscriptions.map((s) => ({
+    id: s.source_id,
+    name: s.name,
+    up_mo: s.uploads_per_month,
+    avg_s: s.avg_duration_sec,
+    dormant: s.is_dormant,
+    titles: s.last_5_titles.slice(0, maxTitlesPerSub).map((t) => t.slice(0, 90)),
+  }));
+  const userPrompt = `Here are the viewer's ${enrichment.totalEnabled} enabled YouTube subscriptions (${enrichment.polledCount} have been polled for recent videos so far). Each object has "id" (use as source_id), "name", "up_mo" (uploads/month), "avg_s" (avg duration sec), "dormant", and recent "titles". Design the cable TV lineup as strict JSON:\n\n${JSON.stringify(compactSubs)}`;
 
   const llmRes = await callLlmJson<Record<string, unknown>>(
     db,

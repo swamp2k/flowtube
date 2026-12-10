@@ -128,9 +128,9 @@ async function callPaseoLlmJson<T>(params: {
 
   const extraEnv = password.trim() ? { PASEO_PASSWORD: password.trim() } : undefined;
 
-  // Paseo agent runs need a little extra startup headroom compared to raw HTTP API calls
-  const effectiveTimeoutMs = Math.max(timeoutMs, 60_000);
-  const waitSec = Math.max(30, Math.ceil(effectiveTimeoutMs / 1000));
+  // Paseo agent runs need extra startup + reasoning headroom compared to raw HTTP API calls
+  const effectiveTimeoutMs = Math.max(timeoutMs * 3, 180_000);
+  const waitSec = Math.max(60, Math.ceil(effectiveTimeoutMs / 1000));
 
   let workspaceId = '';
   let agentId = '';
@@ -167,6 +167,7 @@ async function callPaseoLlmJson<T>(params: {
       userPrompt,
     ].join('\n');
 
+    const useLowThinking = providerModel.startsWith('antigravity');
     const runArgs = [
       '--host',
       normalizedHost,
@@ -174,6 +175,7 @@ async function callPaseoLlmJson<T>(params: {
       ...(workspaceId ? ['--workspace', workspaceId] : ['--cwd', '/tmp']),
       '--provider',
       providerModel,
+      ...(useLowThinking ? ['--thinking', 'low'] : []),
       '--title',
       'FlowTube JSON',
       '--wait-timeout',
@@ -182,11 +184,17 @@ async function callPaseoLlmJson<T>(params: {
       combinedPrompt,
     ];
 
-    const runOut = await paseoExecFn(runArgs, effectiveTimeoutMs + 10_000, extraEnv);
-    const runData = parseLlmJson<{ agentId?: string; id?: string; status?: string }>(runOut);
+    const runOut = await paseoExecFn(runArgs, effectiveTimeoutMs + 15_000, extraEnv);
+    const runData = parseLlmJson<{ agentId?: string; id?: string; status?: string; error?: string }>(runOut);
     agentId = runData.agentId || runData.id || '';
     if (!agentId) {
       return { ok: false, error: 'Paseo did not return an agentId' };
+    }
+    if (runData.status && runData.status !== 'completed' && runData.status !== 'idle') {
+      return {
+        ok: false,
+        error: `Paseo agent finished with status "${runData.status}"${runData.error ? `: ${runData.error}` : ''}`,
+      };
     }
 
     // 3. Read the agent's final assistant_message from `paseo logs <agentId> --json`
@@ -196,7 +204,7 @@ async function callPaseoLlmJson<T>(params: {
       extraEnv,
     );
     const logsData = parseLlmJson<{
-      items?: Array<{ type?: string; text?: string }>;
+      items?: Array<{ type?: string; text?: string; error?: string; message?: string }>;
     }>(logsOut);
 
     const assistantItems = (logsData.items ?? []).filter(
@@ -204,7 +212,12 @@ async function callPaseoLlmJson<T>(params: {
     );
     const lastText = assistantItems[assistantItems.length - 1]?.text ?? '';
     if (!lastText.trim()) {
-      return { ok: false, error: 'Paseo agent returned no assistant_message text' };
+      const errItem = (logsData.items ?? []).find((i) => i.error || i.type === 'error');
+      const detail = errItem?.error || errItem?.message || errItem?.text || '';
+      return {
+        ok: false,
+        error: `Paseo agent returned no assistant_message text${detail ? ` (${detail})` : ''}`,
+      };
     }
 
     const parsed = parseLlmJson<T>(lastText);

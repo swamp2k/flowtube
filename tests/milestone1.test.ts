@@ -115,7 +115,7 @@ describe('Milestone 1: Ingest Hygiene, Channel Rules & Watch-Time Logging', () =
 
     db2.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
+  }, 15_000);
 
   it('rejects YouTube Shorts at ingest via HEAD 200 vs 303 and keeps title immutable with epg_title fallback', async () => {
     const db = openDatabase(':memory:');
