@@ -48,6 +48,29 @@ export interface YoutubeChannelSearchResult {
   description: string;
 }
 
+export interface DirectorProposedChannel {
+  channel_number: number;
+  name: string;
+  vibe: string;
+  rewrite_titles: boolean;
+  loop_pool: boolean;
+  repeat_cooldown_hours: number;
+  broadcast_start_hour: string | null;
+  broadcast_end_hour: string | null;
+  source_ids: number[];
+  rationale: string;
+}
+
+export interface DirectorDraft {
+  id: number;
+  kind: 'initial_lineup' | 'ratings_review';
+  status: 'pending' | 'applied' | 'discarded';
+  director_memo: string;
+  channels: DirectorProposedChannel[];
+  created_at: string;
+  applied_at: string | null;
+}
+
 export interface Daypart {
   id: number;
   tv_channel_id: number;

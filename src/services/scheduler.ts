@@ -299,7 +299,9 @@ export async function rebuildChannelSchedule(
 
     const end = new Date(cursor.getTime() + picked.duration_sec * 1000);
     const displayTitle =
-      picked.epg_title && picked.epg_title.trim().length > 0 ? picked.epg_title.trim() : picked.title;
+      channel.rewrite_titles && picked.epg_title && picked.epg_title.trim().length > 0
+        ? picked.epg_title.trim()
+        : picked.title;
     newSlots.push({
       tv_channel_id: channel.id,
       item_type: 'youtube',

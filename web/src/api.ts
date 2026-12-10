@@ -1,4 +1,12 @@
-import type { AppSettings, StatusResponse, TvChannel, YoutubeChannelSearchResult, YoutubeSource } from './types';
+import type {
+  AppSettings,
+  DirectorDraft,
+  DirectorProposedChannel,
+  StatusResponse,
+  TvChannel,
+  YoutubeChannelSearchResult,
+  YoutubeSource,
+} from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -84,4 +92,23 @@ export const api = {
   getPlexGenres: (libraryId?: string) =>
     request<string[]>(`/api/plex/genres${libraryId ? `?libraryId=${encodeURIComponent(libraryId)}` : ''}`),
   getPlexPlaylists: () => request<Array<{ id: string; name: string }>>('/api/plex/playlists'),
+
+  proposeDirectorLineup: () =>
+    request<{
+      ok: true;
+      draft: DirectorDraft;
+      enrichment: { totalEnabled: number; polledCount: number };
+    }>('/api/director/propose', { method: 'POST', body: JSON.stringify({}) }),
+  getDirectorDrafts: () =>
+    request<{ drafts: DirectorDraft[]; latestPending: DirectorDraft | null }>('/api/director/drafts'),
+  applyDirectorDraft: (id: number, channels: DirectorProposedChannel[]) =>
+    request<{ draft: DirectorDraft; schedule: { channelsScheduled: number; slotsCreated: number } }>(
+      `/api/director/drafts/${id}/apply`,
+      { method: 'POST', body: JSON.stringify({ channels }) },
+    ),
+  discardDirectorDraft: (id: number) =>
+    request<{ draft: DirectorDraft }>(`/api/director/drafts/${id}/discard`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
 };

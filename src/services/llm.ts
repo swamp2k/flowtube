@@ -6,6 +6,7 @@ export interface LlmJsonRequest {
   userPrompt: string;
   timeoutMs?: number;
   temperature?: number;
+  maxTokens?: number;
 }
 
 export type LlmJsonResult<T> =
@@ -54,6 +55,7 @@ export async function callLlmJson<T>(
   const model = settings.llm_model.trim() || DEFAULT_MODELS[provider];
   const timeoutMs = req.timeoutMs ?? 20_000;
   const temperature = req.temperature ?? 0.2;
+  const maxTokens = req.maxTokens ?? 2048;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -73,6 +75,7 @@ export async function callLlmJson<T>(
         body: JSON.stringify({
           model,
           temperature,
+          ...(req.maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: req.systemPrompt },
@@ -99,7 +102,7 @@ export async function callLlmJson<T>(
         },
         body: JSON.stringify({
           model,
-          max_tokens: 2048,
+          max_tokens: maxTokens,
           temperature,
           system: req.systemPrompt,
           messages: [{ role: 'user', content: req.userPrompt }],
@@ -124,6 +127,7 @@ export async function callLlmJson<T>(
           contents: [{ role: 'user', parts: [{ text: req.userPrompt }] }],
           generationConfig: {
             temperature,
+            maxOutputTokens: maxTokens,
             responseMimeType: 'application/json',
           },
         }),

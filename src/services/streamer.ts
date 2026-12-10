@@ -550,7 +550,9 @@ class ChannelStreamSession {
       this.ffmpeg = null;
     }
     const endedAt = new Date();
-    for (const [viewer, joinedAt] of this.viewers.entries()) {
+    const active = [...this.viewers.entries()];
+    this.viewers.clear();
+    for (const [viewer, joinedAt] of active) {
       recordTuneEvent(this.db, this.channelId, joinedAt, endedAt);
       if (!viewer.writableEnded) {
         try {
@@ -560,7 +562,6 @@ class ChannelStreamSession {
         }
       }
     }
-    this.viewers.clear();
   }
 }
 

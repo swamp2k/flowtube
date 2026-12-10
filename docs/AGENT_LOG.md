@@ -53,3 +53,10 @@
   - Hooked batched title rewriting into RSS ingest (`pollAllSources` & `POST /api/sources/:id/poll`) plus manual `POST /api/titles/rewrite`.
   - Exposed per-channel `rewrite_titles` toggle (plus `loop_pool`, `repeat_cooldown_hours`, broadcast window) in `web/src/components/ChannelsView.tsx` and AI Provider settings in `web/src/components/SettingsView.tsx`.
   - Added `tests/milestone2.test.ts` covering 5 rewritten vs 2 untouched titles, ingest-time batching, and disabled/error graceful fallback.
+
+## 2026-12-10 — Part A Review Fixes & Milestone 3: AI TV Director (Draft & Review)
+- **Agent:** Gemini 4 Neon (High)
+- **Summary of changes:**
+  - **Part A fixes:** Gated `epg_title` behind `channel.rewrite_titles` in `src/services/scheduler.ts`; added configurable `maxTokens` in `src/services/llm.ts`; short-circuited `isYoutubeShort` for `durationSec > 180` and computed source hygiene strictly from playable `videos` rows in `src/services/youtube.ts`; snapshotted/cleared `viewers` before `end()` in `src/services/streamer.ts` to prevent double `tune_events`; fixed `LLM_PROVIDER` & provider-specific API key env fallbacks in `src/services/settings.ts`; removed hardcoded `/tmp` write from `tests/milestone2.test.ts`.
+  - **Milestone 3:** Added `director_drafts` table (`src/db/schema.sql`, `src/db/index.ts`); built subscription enrichment, 1990s cable-director prompt, strict JSON sanitizer, draft storage, transactional apply, and discard in `src/services/director.ts`; exposed `/api/director/{propose,drafts,drafts/:id/apply,drafts/:id/discard}` in `src/routes/api.ts`; built editable `DirectorPanel` UI in `web/src/components/DirectorPanel.tsx` wired into `ChannelsView.tsx`.
+  - Added `tests/milestone3.test.ts` verifying all Part A fixes and Milestone 3 draft/review/apply/discard invariants.

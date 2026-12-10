@@ -544,9 +544,10 @@ const DORMANT_BACKOFF_DAYS = 7;
 
 /**
  * Reliable YouTube Shorts detector:
- * 1. HTTP HEAD on https://www.youtube.com/shorts/<videoId> with redirect:'manual'
+ * 1. Short-circuits immediately when durationSec > 180 (Shorts max out at 3 minutes).
+ * 2. HTTP HEAD on https://www.youtube.com/shorts/<videoId> with redirect:'manual'
  *    (200 = Short, 303/302/301 = regular video).
- * 2. Fallback to duration <= 60s (or <= 62s with #shorts tag) if HEAD fails.
+ * 3. Fallback to duration <= 60s (or <= 62s with #shorts tag) if HEAD fails.
  */
 export async function isYoutubeShort(
   videoId: string,
@@ -554,6 +555,8 @@ export async function isYoutubeShort(
   title = '',
   fetchFn: typeof fetch = fetch,
 ): Promise<boolean> {
+  if (durationSec > 180) return false;
+
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
@@ -577,40 +580,24 @@ export async function isYoutubeShort(
 
 /**
  * Recompute uploads_per_month, avg_duration_sec, last_upload_at, and is_dormant (>180d)
- * for a YouTube subscription source.
+ * strictly from playable non-Short `videos` rows so Shorts-only channels don't look active.
  */
 export function updateSourceHygieneMetrics(
   db: DB,
   sourceId: number,
-  rssEntries: RssVideoEntry[] = [],
   now: Date = new Date(),
 ): { uploadsPerMonth: number; avgDurationSec: number; lastUploadAt: string | null; isDormant: boolean } {
   const cachedVideos = db
     .prepare('SELECT duration_sec, published_at FROM videos WHERE youtube_source_id = ?')
     .all(sourceId) as Array<{ duration_sec: number; published_at: string }>;
 
-  const allPublishedMs: number[] = [];
-  for (const v of cachedVideos) {
-    const ms = new Date(v.published_at).getTime();
-    if (Number.isFinite(ms)) allPublishedMs.push(ms);
-  }
-  for (const e of rssEntries) {
-    const ms = new Date(e.publishedAt).getTime();
-    if (Number.isFinite(ms)) allPublishedMs.push(ms);
-  }
-
-  // Deduplicate timestamps approximately (RSS + cached overlap) by using cached + any newer RSS
-  const uniqueDates = new Set<string>();
-  for (const v of cachedVideos) uniqueDates.add(new Date(v.published_at).toISOString());
-  for (const e of rssEntries) uniqueDates.add(new Date(e.publishedAt).toISOString());
-
   const nowMs = now.getTime();
   const ninetyDaysAgoMs = nowMs - 90 * 86400 * 1000;
   let countLast90d = 0;
   let newestMs = 0;
 
-  for (const iso of uniqueDates) {
-    const ms = new Date(iso).getTime();
+  for (const v of cachedVideos) {
+    const ms = new Date(v.published_at).getTime();
     if (!Number.isFinite(ms)) continue;
     if (ms > newestMs) newestMs = ms;
     if (ms >= ninetyDaysAgoMs && ms <= nowMs + 86400 * 1000) countLast90d++;
@@ -703,7 +690,7 @@ export async function pollSource(
     addedVideoIds.push(entry.ytVideoId);
   }
 
-  updateSourceHygieneMetrics(db, source.id, entries, now);
+  updateSourceHygieneMetrics(db, source.id, now);
   db.prepare('UPDATE youtube_sources SET last_polled_at = ? WHERE id = ?').run(
     now.toISOString(),
     source.id,

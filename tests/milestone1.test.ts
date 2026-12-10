@@ -196,8 +196,14 @@ describe('Milestone 1: Ingest Hygiene, Channel Rules & Watch-Time Logging', () =
     expect(xmlBefore).not.toContain('shortVid001');
     expect(generateM3u(db, 'http://tower:8484')).toContain('http://tower:8484/stream/1');
 
-    // Set epg_title without mutating immutable title
+    // Set epg_title without mutating immutable title; verify gating behind rewrite_titles
     db.prepare("UPDATE videos SET epg_title = 'GPU Teardown (Part 1)' WHERE yt_video_id = 'fullVid0001'").run();
+    // With rewrite_titles = 0, EPG still uses original title
+    await rebuildAllSchedules(db, { now, horizonHours: 2 });
+    expect(generateXmltv(db)).toContain("INSANE GPU Teardown!! You Won&apos;t Believe #1");
+
+    // With rewrite_titles = 1, EPG uses epg_title while videos.title stays immutable
+    db.prepare('UPDATE tv_channels SET rewrite_titles = 1 WHERE id = 1').run();
     await rebuildAllSchedules(db, { now, horizonHours: 2 });
     const xmlAfter = generateXmltv(db);
     expect(xmlAfter).toContain('<title lang="en">GPU Teardown (Part 1)</title>');

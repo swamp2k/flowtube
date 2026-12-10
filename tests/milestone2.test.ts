@@ -1,4 +1,3 @@
-import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { openDatabase, type VideoRow } from '../src/db/index.js';
 import { updateSettings } from '../src/services/settings.js';
@@ -127,20 +126,15 @@ describe('Milestone 2: Per-Channel AI Clickbait Title Rewriter', () => {
     expect(xml).toContain('<title lang="en">RTX 5090 Hands-On Benchmark Review</title>');
     expect(xml).toContain('Repairing a 1984 Tektronix 2465 Oscilloscope — Part 3');
 
-    // Save verification sample artifact for Milestone 2 gate review
-    fs.writeFileSync(
-      '/tmp/flowtube-m2-sample.json',
-      JSON.stringify(
-        rows.map((r) => ({
-          channel: r.channel_name,
-          rewrite_titles: Boolean(r.rewrite_titles),
-          original_title: r.title,
-          epg_title: r.epg_title ?? '(fallback → original)',
-        })),
-        null,
-        2,
-      ),
-    );
+    // Verify toggling rewrite_titles OFF immediately reverts XMLTV to original title without mutating DB
+    db.prepare('UPDATE tv_channels SET rewrite_titles = 0 WHERE id = 1').run();
+    await rebuildAllSchedules(db, { now: new Date('2026-12-10T10:00:00Z'), horizonHours: 3 });
+    const xmlReverted = generateXmltv(db);
+    expect(xmlReverted).toContain('RTX 5090 AND YOU WON&apos;T BELIEVE WHAT HAPPENED');
+    const dbRow = db.prepare("SELECT epg_title FROM videos WHERE yt_video_id = 'vid_cb_1'").get() as {
+      epg_title: string | null;
+    };
+    expect(dbRow.epg_title).toBe('RTX 5090 Hands-On Benchmark Review');
 
     db.close();
   });

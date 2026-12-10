@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Plus, Trash2, Save, Clock, Film, Sparkles } from 'lucide-react';
 import { api } from '../api';
+import { DirectorPanel } from './DirectorPanel';
 import type { PostPrimeSource, TvChannel, YoutubeSource } from '../types';
 
 export function ChannelsView() {
@@ -122,6 +123,15 @@ export function ChannelsView() {
           {notice}
         </div>
       )}
+
+      {/* AI TV Director (Draft & Review — never auto-publishes) */}
+      <DirectorPanel
+        sources={sources}
+        onApplied={async (msg) => {
+          setNotice(msg);
+          await load();
+        }}
+      />
 
       {/* Create new channel bar */}
       <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-4">

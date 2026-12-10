@@ -89,6 +89,16 @@ export interface TuneEventRow {
   is_surf_flip: number;
 }
 
+export interface DirectorDraftRow {
+  id: number;
+  kind: 'initial_lineup' | 'ratings_review';
+  status: 'pending' | 'applied' | 'discarded';
+  director_memo: string;
+  proposal_json: string;
+  created_at: string;
+  applied_at: string | null;
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function ensureColumn(db: DB, table: string, column: string, definition: string): void {

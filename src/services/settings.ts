@@ -56,7 +56,11 @@ export function getSettings(db: DB): AppSettings {
       ? hwRaw
       : 'auto';
 
-  const llmProvRaw = map.get('llm_provider') || process.env.LLM_PROVIDER || DEFAULT_SETTINGS.llm_provider;
+  const dbProvider = map.get('llm_provider');
+  const llmProvRaw =
+    dbProvider && dbProvider !== 'disabled'
+      ? dbProvider
+      : process.env.LLM_PROVIDER || dbProvider || DEFAULT_SETTINGS.llm_provider;
   const llmProvider: LlmProvider =
     llmProvRaw === 'openai' ||
     llmProvRaw === 'anthropic' ||
@@ -65,12 +69,15 @@ export function getSettings(db: DB): AppSettings {
       ? llmProvRaw
       : 'disabled';
 
-  const envApiKey =
-    process.env.LLM_API_KEY ||
-    process.env.OPENAI_API_KEY ||
-    process.env.ANTHROPIC_API_KEY ||
-    process.env.GEMINI_API_KEY ||
-    '';
+  const providerEnvKey =
+    llmProvider === 'openai'
+      ? process.env.OPENAI_API_KEY
+      : llmProvider === 'anthropic'
+        ? process.env.ANTHROPIC_API_KEY
+        : llmProvider === 'gemini'
+          ? process.env.GEMINI_API_KEY
+          : undefined;
+  const envApiKey = process.env.LLM_API_KEY || providerEnvKey || '';
 
   return {
     maintenance_enabled: (map.get('maintenance_enabled') ?? 'true') === 'true',

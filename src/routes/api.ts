@@ -16,6 +16,12 @@ import {
 import { getCurrentSlot, rebuildAllSchedules } from '../services/scheduler.js';
 import { rewritePendingTitles } from '../services/titleRewriter.js';
 import {
+  applyDirectorDraft,
+  discardDirectorDraft,
+  listDirectorDrafts,
+  proposeInitialLineup,
+} from '../services/director.js';
+import {
   listJellyfinGenres,
   listJellyfinLibraries,
   listJellyfinPlaylists,
@@ -227,6 +233,53 @@ export function registerApiRoutes(
   // Batch-rewrite pending titles for channels with rewrite_titles enabled
   app.post('/api/titles/rewrite', async () => {
     return await rewritePendingTitles(db);
+  });
+
+  // AI TV Director (draft-only — never auto-publishes to live lineup)
+  app.post('/api/director/propose', async (_req, reply) => {
+    const res = await proposeInitialLineup(db);
+    if (!res.ok) {
+      return reply.code(res.disabled ? 400 : 502).send({
+        error: res.error,
+        disabled: Boolean(res.disabled),
+      });
+    }
+    return reply.code(201).send(res);
+  });
+
+  app.get('/api/director/drafts', async () => {
+    const drafts = listDirectorDrafts(db);
+    const latestPending = drafts.find((d) => d.status === 'pending') ?? null;
+    return { drafts, latestPending };
+  });
+
+  app.post<{ Params: { id: string }; Body?: { channels?: unknown } }>(
+    '/api/director/drafts/:id/apply',
+    async (req, reply) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        return reply.code(400).send({ error: 'Invalid draft id' });
+      }
+      try {
+        const result = await applyDirectorDraft(db, id, req.body?.channels);
+        return result;
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+      }
+    },
+  );
+
+  app.post<{ Params: { id: string } }>('/api/director/drafts/:id/discard', async (req, reply) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid draft id' });
+    }
+    try {
+      const draft = discardDirectorDraft(db, id);
+      return { draft };
+    } catch (err) {
+      return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
+    }
   });
 
   // TV Channels

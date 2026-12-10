@@ -122,6 +122,17 @@ CREATE TABLE IF NOT EXISTS tune_events (
     FOREIGN KEY (tv_channel_id) REFERENCES tv_channels(id) ON DELETE CASCADE
 );
 
+-- Reviewable AI TV Director drafts (never auto-published to live M3U/XMLTV)
+CREATE TABLE IF NOT EXISTS director_drafts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL DEFAULT 'initial_lineup', -- 'initial_lineup' | 'ratings_review'
+    status TEXT NOT NULL DEFAULT 'pending',      -- 'pending' | 'applied' | 'discarded'
+    director_memo TEXT NOT NULL DEFAULT '',
+    proposal_json TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    applied_at DATETIME
+);
+
 -- Critical index for instant "what is airing right now?" lookups on tune-in
 CREATE INDEX IF NOT EXISTS idx_schedule_channel_time
     ON schedule_slots (tv_channel_id, start_time, end_time);
@@ -131,3 +142,6 @@ CREATE INDEX IF NOT EXISTS idx_videos_source_status
 
 CREATE INDEX IF NOT EXISTS idx_tune_events_channel_started
     ON tune_events (tv_channel_id, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_director_drafts_status_created
+    ON director_drafts (status, created_at DESC);
