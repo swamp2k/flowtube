@@ -8,7 +8,7 @@
 
 - **Channel-surf instead of scrolling algorithms:** Group your favorite YouTube creators into themed linear networks (e.g., *Tech*, *Hobbies*, *Science*, *Late-Night Films*) and flip between them from your couch.
 - **Zero idle CPU or bandwidth:** Unwatched channels never transcode in the background. Streams spin up lazily on demand and shut down cleanly after the last viewer disconnects.
-- **No YouTube API keys or personal cookies:** Subscriptions are imported manually (Google Takeout CSV, OPML, or channel URLs/`@handles`/IDs) and polled via free YouTube Atom RSS feeds. `yt-dlp` resolves raw streams without requiring personal YouTube cookies.
+- **No YouTube API keys or personal cookies:** Add subscriptions via built-in **YouTube Channel Search**, the 10-second **Quick-Grab** browser export script, **Smart URL Paste** (video URLs, Shorts, `@handles`, channel URLs, or `UC...` IDs), or Google Takeout CSV. Feeds are polled via free YouTube Atom RSS feeds, and `yt-dlp` resolves raw streams without requiring personal YouTube cookies.
 - **Single container, zero microservice bloat:** One Docker container (`node:22-bookworm-slim` + `ffmpeg` + `yt-dlp`) backed by a single SQLite database on Unraid.
 
 ---
@@ -153,7 +153,7 @@ Open the Web UI at `http://<unraid-ip>:8484`.
 - `GET /api/health` — container healthcheck
 - `GET /api/status` — live currently-airing slots, next up, active viewer counts, and active GPU encoder status
 - `GET / PUT /api/settings` — maintenance window, Vote Bouncer, hardware acceleration, Plex & Jellyfin credentials
-- `GET / POST / PATCH / DELETE /api/sources` — manage YouTube subscriptions, import CSV/OPML/URLs (`/api/sources/import`), poll RSS feeds (`/api/sources/poll`)
+- `GET / POST / PATCH / DELETE /api/sources` — search YouTube channels (`/api/sources/search`), quick-add (`/api/sources`), import Quick-Grab JSON / Smart URLs / Takeout CSV (`/api/sources/import`), and poll RSS feeds (`/api/sources/poll`)
 - `GET / POST / PUT / DELETE /api/channels` — manage TV channels, assigned sources, post-prime-time config, and per-channel dayparts (`/api/channels/:id/dayparts`)
 - `POST /api/schedule/rebuild` — trigger immediate 24h EPG schedule generation
 - `POST / GET /api/plex/*` & `/api/jellyfin/*` — test connections and list libraries, genres, and playlists

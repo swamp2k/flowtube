@@ -34,6 +34,15 @@ export interface YoutubeSource {
   graveyard_count?: number;
 }
 
+export interface YoutubeChannelSearchResult {
+  ytChannelId: string;
+  name: string;
+  handle: string | null;
+  subscribers: string | null;
+  thumbnailUrl: string | null;
+  description: string;
+}
+
 export interface Daypart {
   id: number;
   tv_channel_id: number;

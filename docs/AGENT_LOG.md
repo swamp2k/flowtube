@@ -26,3 +26,11 @@
   - Added GPU hardware acceleration (`src/services/streamer.ts`, `hw_accel` setting `auto|nvenc|vaapi|cpu`, startup `ffmpeg` NVENC/VAAPI probe, `h264_nvenc` / `h264_vaapi` encoder pipelines, automatic CPU fallback on quick hardware failure).
   - Updated `docker-compose.yml` to enable `runtime: nvidia`, `NVIDIA_VISIBLE_DEVICES=all`, and `NVIDIA_DRIVER_CAPABILITIES=compute,video,utility` for the Quadro P1000 on `tower`.
   - Updated Web UI (`SettingsView`, `ChannelsView`, `StatusView`) with Plex server config, HW encoder mode selector, Plex post-prime-time pickers, and live GPU badge.
+
+## 2026-12-10 — Practical Subscription Import (Search, Quick-Grab, Smart URLs) & Remove OPML
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Added zero-API-key YouTube channel search (`GET /api/sources/search`, `POST /api/sources`) and EU consent bypass header (`CONSENT=YES+cb`, non-personal).
+  - Added 10-second browser Quick-Grab script + JSON bulk importer (`mode: 'json'`) for `youtube.com/feed/channels`.
+  - Upgraded Smart URL Paste to automatically extract creator channels from YouTube video URLs (`watch?v=`, `youtu.be/`, `/shorts/`, `/live/`), `@handles`, channel URLs, and `UC...` IDs.
+  - Removed OPML import from backend and UI.

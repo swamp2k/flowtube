@@ -1,4 +1,4 @@
-import type { AppSettings, StatusResponse, TvChannel, YoutubeSource } from './types';
+import type { AppSettings, StatusResponse, TvChannel, YoutubeChannelSearchResult, YoutubeSource } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -19,7 +19,14 @@ export const api = {
     request<AppSettings>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
 
   getSources: () => request<YoutubeSource[]>('/api/sources'),
-  importSources: (mode: 'csv' | 'opml' | 'urls', content: string) =>
+  searchSources: (q: string) =>
+    request<YoutubeChannelSearchResult[]>(`/api/sources/search?q=${encodeURIComponent(q)}`),
+  addSource: (ytChannelId: string, name: string) =>
+    request<{ added: number; total: number }>('/api/sources', {
+      method: 'POST',
+      body: JSON.stringify({ ytChannelId, name }),
+    }),
+  importSources: (mode: 'json' | 'csv' | 'urls', content: string) =>
     request<{ added: number; total: number; failed: string[] }>('/api/sources/import', {
       method: 'POST',
       body: JSON.stringify({ mode, content }),

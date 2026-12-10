@@ -1,15 +1,26 @@
 import { useEffect, useState } from 'react';
-import { Upload, RefreshCw, Trash2, Plus } from 'lucide-react';
+import { Upload, RefreshCw, Trash2, Plus, Search, Copy, Check, ExternalLink, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import type { YoutubeSource } from '../types';
+import type { YoutubeChannelSearchResult, YoutubeSource } from '../types';
+
+const QUICK_GRAB_SNIPPET = `(async()=>{let n=0,s=0;while(s<3){window.scrollTo(0,document.documentElement.scrollHeight);await new Promise(r=>setTimeout(r,1000));const c=document.querySelectorAll('ytd-channel-renderer').length;s=c===n?s+1:0;n=c;}const map=new Map();document.querySelectorAll('ytd-channel-renderer').forEach(el=>{const d=el.data||el.__data?.data;const id=d?.channelId;const name=d?.title?.simpleText||el.querySelector('#text')?.textContent?.trim();const href=el.querySelector('a#main-link')?.getAttribute('href');if(id&&/^UC[\\w-]{20,}$/.test(id))map.set(id,{ytChannelId:id,name:name||id});else if(href)map.set(href,{url:'https://www.youtube.com'+href,name:name||href});});const json=JSON.stringify([...map.values()],null,2);try{copy(json)}catch{}try{await navigator.clipboard.writeText(json)}catch{}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([json],{type:'application/json'}));a.download='flowtube-subscriptions.json';a.click();console.log('FlowTube exported '+map.size+' subscriptions!');})();`;
+
+type ImportTab = 'search' | 'quickgrab' | 'urls' | 'csv';
 
 export function SourcesView() {
   const [sources, setSources] = useState<YoutubeSource[]>([]);
-  const [mode, setMode] = useState<'urls' | 'csv' | 'opml'>('urls');
+  const [tab, setTab] = useState<ImportTab>('search');
   const [content, setContent] = useState('');
   const [busy, setBusy] = useState(false);
   const [pollingId, setPollingId] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [copiedScript, setCopiedScript] = useState(false);
+
+  // Built-in YouTube Channel Search state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [searchResults, setSearchResults] = useState<YoutubeChannelSearchResult[]>([]);
+  const [addingId, setAddingId] = useState<string | null>(null);
 
   const load = async () => {
     setSources(await api.getSources());
@@ -19,21 +30,61 @@ export function SourcesView() {
     void load();
   }, []);
 
+  const existingIds = new Set(sources.map((s) => s.yt_channel_id));
+
+  const handleSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!searchQuery.trim()) return;
+    setSearching(true);
+    setNotice(null);
+    try {
+      const results = await api.searchSources(searchQuery.trim());
+      setSearchResults(results);
+      if (results.length === 0) {
+        setNotice(`No YouTube channels found for "${searchQuery.trim()}".`);
+      }
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Search failed');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleQuickAdd = async (ch: YoutubeChannelSearchResult) => {
+    setAddingId(ch.ytChannelId);
+    try {
+      await api.addSource(ch.ytChannelId, ch.name);
+      await load();
+      setNotice(`Added "${ch.name}". Click Poll Feeds on the Status page (or the refresh icon below) to fetch videos.`);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to add channel');
+    } finally {
+      setAddingId(null);
+    }
+  };
+
+  const handleCopyScript = () => {
+    void navigator.clipboard.writeText(QUICK_GRAB_SNIPPET);
+    setCopiedScript(true);
+    setTimeout(() => setCopiedScript(false), 2000);
+  };
+
   const handleFileUpload = async (file: File | undefined) => {
     if (!file) return;
     const text = await file.text();
     setContent(text);
-    if (file.name.toLowerCase().endsWith('.opml') || file.name.toLowerCase().endsWith('.xml')) {
-      setMode('opml');
+    if (file.name.toLowerCase().endsWith('.json')) {
+      setTab('quickgrab');
     } else if (file.name.toLowerCase().endsWith('.csv')) {
-      setMode('csv');
+      setTab('csv');
     }
   };
 
   const handleImport = async () => {
-    if (!content.trim()) return;
+    if (!content.trim() || tab === 'search') return;
     setBusy(true);
     setNotice(null);
+    const mode = tab === 'quickgrab' ? 'json' : tab;
     try {
       const res = await api.importSources(mode, content);
       setNotice(
@@ -77,7 +128,7 @@ export function SourcesView() {
       <div>
         <h2 className="text-xl font-semibold text-slate-100">YouTube Subscriptions</h2>
         <p className="text-sm text-slate-400">
-          Import channels via Google Takeout CSV, OPML, or paste URLs / @handles / UC channel IDs. Polled via free RSS feeds.
+          Search channels by name, bulk-grab your subscriptions in 10 seconds, or paste any YouTube video/channel URL. Polled via free RSS feeds.
         </p>
       </div>
 
@@ -87,65 +138,211 @@ export function SourcesView() {
         </div>
       )}
 
-      {/* Import Box */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+      {/* Import & Search Card */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex gap-1 rounded-lg bg-slate-950 p-1">
+          <div className="flex flex-wrap gap-1 rounded-lg bg-slate-950 p-1">
             {(
               [
-                { id: 'urls', label: 'URLs / @handles / IDs' },
-                { id: 'csv', label: 'Google Takeout CSV' },
-                { id: 'opml', label: 'OPML Export' },
+                { id: 'search', label: 'Search Channels' },
+                { id: 'quickgrab', label: 'Quick-Grab (10s Bulk)' },
+                { id: 'urls', label: 'Smart URL Paste' },
+                { id: 'csv', label: 'Takeout CSV' },
               ] as const
-            ).map((tab) => (
+            ).map((t) => (
               <button
-                key={tab.id}
-                onClick={() => setMode(tab.id)}
+                key={t.id}
+                onClick={() => setTab(t.id)}
                 className={`rounded-md px-3 py-1.5 text-xs font-medium transition ${
-                  mode === tab.id ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+                  tab === t.id ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                {tab.label}
+                {t.label}
               </button>
             ))}
           </div>
 
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700">
-            <Upload className="h-3.5 w-3.5" />
-            Upload CSV / OPML
-            <input
-              type="file"
-              accept=".csv,.opml,.xml,.txt"
-              className="hidden"
-              onChange={(e) => void handleFileUpload(e.target.files?.[0])}
+          {(tab === 'quickgrab' || tab === 'csv') && (
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700">
+              <Upload className="h-3.5 w-3.5" />
+              Upload {tab === 'quickgrab' ? 'JSON' : 'CSV'}
+              <input
+                type="file"
+                accept=".json,.csv,.txt"
+                className="hidden"
+                onChange={(e) => void handleFileUpload(e.target.files?.[0])}
+              />
+            </label>
+          )}
+        </div>
+
+        {/* Tab 1: Built-in YouTube Channel Search */}
+        {tab === 'search' && (
+          <div className="space-y-3">
+            <form onSubmit={(e) => void handleSearch(e)} className="flex gap-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search YouTube channels by name (e.g. Veritasium, MKBHD, 3Blue1Brown)…"
+                  className="w-full rounded-lg border border-slate-800 bg-slate-950 py-2 pl-9 pr-3 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-600 focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={searching || !searchQuery.trim()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                <Search className="h-4 w-4" />
+                {searching ? 'Searching…' : 'Search'}
+              </button>
+            </form>
+
+            {searchResults.length > 0 && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {searchResults.map((ch) => {
+                  const alreadyAdded = existingIds.has(ch.ytChannelId);
+                  return (
+                    <div
+                      key={ch.ytChannelId}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-slate-950/70 p-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {ch.thumbnailUrl ? (
+                          <img
+                            src={ch.thumbnailUrl}
+                            alt=""
+                            className="h-10 w-10 shrink-0 rounded-full object-cover bg-slate-800"
+                          />
+                        ) : (
+                          <div className="h-10 w-10 shrink-0 rounded-full bg-slate-800" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-medium text-slate-100">{ch.name}</div>
+                          <div className="truncate text-xs text-slate-400">
+                            {[ch.handle, ch.subscribers].filter(Boolean).join(' · ') || ch.ytChannelId}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        onClick={() => void handleQuickAdd(ch)}
+                        disabled={alreadyAdded || addingId === ch.ytChannelId}
+                        className={`shrink-0 inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                          alreadyAdded
+                            ? 'bg-emerald-950/70 text-emerald-300 ring-1 ring-emerald-800/60'
+                            : 'bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50'
+                        }`}
+                      >
+                        {alreadyAdded ? (
+                          <>
+                            <Check className="h-3.5 w-3.5" />
+                            Added
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="h-3.5 w-3.5" />
+                            {addingId === ch.ytChannelId ? 'Adding…' : 'Add'}
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Tab 2: Quick-Grab 10-Second Bulk Export */}
+        {tab === 'quickgrab' && (
+          <div className="space-y-3">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3.5 space-y-2.5 text-xs text-slate-300">
+              <div className="flex items-center gap-1.5 font-medium text-slate-100">
+                <Sparkles className="h-4 w-4 text-sky-400" />
+                Export all your YouTube subscriptions in ~10 seconds (no Takeout, no cookies sent to FlowTube)
+              </div>
+              <ol className="list-decimal space-y-1.5 pl-4 text-slate-400">
+                <li>
+                  Open your{' '}
+                  <a
+                    href="https://www.youtube.com/feed/channels"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-sky-400 hover:underline"
+                  >
+                    YouTube Subscriptions page
+                    <ExternalLink className="h-3 w-3" />
+                  </a>{' '}
+                  in your browser.
+                </li>
+                <li>
+                  Open DevTools Console (<kbd className="rounded bg-slate-800 px-1 py-0.5 text-[11px]">F12</kbd> →{' '}
+                  <strong>Console</strong>), paste the script below, and press <strong>Enter</strong>. It scrolls to load all channels, copies the JSON, and downloads{' '}
+                  <code className="text-slate-200">flowtube-subscriptions.json</code>.
+                </li>
+                <li>Paste the JSON below (or click <strong>Upload JSON</strong> above) and hit <strong>Import</strong>.</li>
+              </ol>
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  onClick={handleCopyScript}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700"
+                >
+                  {copiedScript ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copiedScript ? 'Copied Quick-Grab Script!' : 'Copy Quick-Grab Script'}
+                </button>
+              </div>
+            </div>
+
+            <textarea
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              rows={4}
+              placeholder='Paste the copied JSON array here (e.g. [{"ytChannelId":"UC...","name":"..."}]) or upload flowtube-subscriptions.json above…'
+              className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-200 placeholder-slate-500 focus:border-sky-600 focus:outline-none"
             />
-          </label>
-        </div>
 
-        <textarea
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-          rows={4}
-          placeholder={
-            mode === 'urls'
-              ? 'One per line:\nhttps://www.youtube.com/@mkbhd\nUCBJycsmduvYEL83R_U4JriQ'
-              : mode === 'csv'
-                ? 'Paste Google Takeout subscriptions.csv contents or upload the file above…'
-                : 'Paste YouTube OPML XML contents or upload the file above…'
-          }
-          className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-200 placeholder-slate-500 focus:border-sky-600 focus:outline-none"
-        />
+            <div className="flex justify-end">
+              <button
+                onClick={handleImport}
+                disabled={busy || !content.trim()}
+                className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                <Plus className="h-4 w-4" />
+                {busy ? 'Importing…' : 'Import Subscriptions'}
+              </button>
+            </div>
+          </div>
+        )}
 
-        <div className="flex justify-end">
-          <button
-            onClick={handleImport}
-            disabled={busy || !content.trim()}
-            className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
-          >
-            <Plus className="h-4 w-4" />
-            {busy ? 'Importing…' : 'Import Subscriptions'}
-          </button>
-        </div>
+        {/* Tab 3 & 4: Smart URL Paste or Takeout CSV */}
+        {(tab === 'urls' || tab === 'csv') && (
+          <div className="space-y-3">
+            <textarea
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              rows={4}
+              placeholder={
+                tab === 'urls'
+                  ? 'One per line — paste ANY YouTube video URL, Shorts URL, @handle, channel URL, or UC ID:\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ\nhttps://www.youtube.com/@mkbhd\nUCBJycsmduvYEL83R_U4JriQ'
+                  : 'Paste Google Takeout subscriptions.csv contents or upload the file above…'
+              }
+              className="w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-200 placeholder-slate-500 focus:border-sky-600 focus:outline-none"
+            />
+
+            <div className="flex justify-end">
+              <button
+                onClick={handleImport}
+                disabled={busy || !content.trim()}
+                className="inline-flex items-center gap-2 rounded-lg bg-sky-600 px-4 py-2 text-sm font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                <Plus className="h-4 w-4" />
+                {busy ? 'Importing…' : 'Import Subscriptions'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Sources List */}

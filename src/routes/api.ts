@@ -3,11 +3,13 @@ import type { DB, DaypartRow, ScheduleSlotRow, TvChannelRow, YoutubeSourceRow } 
 import { getSettings, updateSettings, type AppSettings } from '../services/settings.js';
 import { reevaluateAllVideos } from '../services/bouncer.js';
 import {
-  parseOpml,
+  buildRssUrl,
+  parseQuickGrabJson,
   parseTakeoutCsv,
   pollAllSources,
   pollSource,
   resolveChannelInput,
+  searchYoutubeChannels,
   upsertSources,
   type ParsedChannelInput,
 } from '../services/youtube.js';
@@ -118,10 +120,28 @@ export function registerApiRoutes(
     return sources;
   });
 
-  // Import via CSV, OPML, or newline-separated URLs/handles/IDs
+  // Search YouTube channels by name (no API key or personal cookies)
+  app.get<{ Querystring: { q?: string } }>('/api/sources/search', async (req) => {
+    const q = req.query.q?.trim() ?? '';
+    if (!q) return [];
+    return await searchYoutubeChannels(q);
+  });
+
+  // Quick-add a single resolved channel (e.g. from Search results)
+  app.post<{ Body: { ytChannelId: string; name?: string } }>('/api/sources', async (req, reply) => {
+    const ytChannelId = req.body?.ytChannelId?.trim() ?? '';
+    if (!/^UC[\w-]{20,}$/.test(ytChannelId)) {
+      return reply.code(400).send({ error: 'Valid UC... ytChannelId is required' });
+    }
+    const name = req.body?.name?.trim() || ytChannelId;
+    const res = upsertSources(db, [{ ytChannelId, name, rssUrl: buildRssUrl(ytChannelId) }]);
+    return res;
+  });
+
+  // Import via Quick-Grab JSON, Google Takeout CSV, or Smart Paste (video URLs, @handles, channel URLs, UC IDs)
   app.post<{
     Body: {
-      mode: 'csv' | 'opml' | 'urls';
+      mode: 'json' | 'csv' | 'urls';
       content: string;
     };
   }>('/api/sources/import', async (req, reply) => {
@@ -133,10 +153,16 @@ export function registerApiRoutes(
     let parsed: ParsedChannelInput[] = [];
     const failed: string[] = [];
 
-    if (mode === 'csv') {
+    if (mode === 'json') {
+      try {
+        const out = await parseQuickGrabJson(content);
+        parsed = out.parsed;
+        failed.push(...out.failed);
+      } catch (err) {
+        return reply.code(400).send({ error: err instanceof Error ? err.message : 'Invalid JSON' });
+      }
+    } else if (mode === 'csv') {
       parsed = parseTakeoutCsv(content);
-    } else if (mode === 'opml') {
-      parsed = parseOpml(content);
     } else if (mode === 'urls') {
       const lines = content
         .split(/\r?\n/)
@@ -148,7 +174,7 @@ export function registerApiRoutes(
         else failed.push(line);
       }
     } else {
-      return reply.code(400).send({ error: 'Invalid import mode (use csv, opml, or urls)' });
+      return reply.code(400).send({ error: 'Invalid import mode (use json, csv, or urls)' });
     }
 
     const result = upsertSources(db, parsed);

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../src/db/index.js';
-import { parseOpml, parseTakeoutCsv, parseYoutubeRssXml } from '../src/services/youtube.js';
+import {
+  extractVideoId,
+  parseChannelSearchHtml,
+  parseQuickGrabJson,
+  parseTakeoutCsv,
+  parseYoutubeRssXml,
+  resolveChannelInput,
+} from '../src/services/youtube.js';
 import { evaluateBouncerStatus, reevaluateAllVideos } from '../src/services/bouncer.js';
 import { updateSettings } from '../src/services/settings.js';
 
@@ -20,20 +27,60 @@ describe('YouTube subscription & RSS ingestion', () => {
     expect(res[1].rssUrl).toContain('channel_id=UC2C_jShtL725hvbm1arSV9w');
   });
 
-  it('parses OPML exports', () => {
-    const opml = `<?xml version="1.0" encoding="UTF-8"?>
-      <opml version="1.1">
-        <body>
-          <outline text="YouTube Subscriptions" title="YouTube Subscriptions">
-            <outline text="Veritasium" title="Veritasium" type="rss" xmlUrl="https://www.youtube.com/feeds/videos.xml?channel_id=UCHnyfMqiRRG1u-2MsSQLbXA" />
-          </outline>
-        </body>
-      </opml>`;
+  it('parses Quick-Grab JSON subscription exports', async () => {
+    const json = JSON.stringify([
+      { ytChannelId: 'UCHnyfMqiRRG1u-2MsSQLbXA', name: 'Veritasium' },
+      { ytChannelId: 'UCBJycsmduvYEL83R_U4JriQ', name: 'Marques Brownlee' },
+    ]);
 
-    const res = parseOpml(opml);
-    expect(res).toHaveLength(1);
-    expect(res[0].ytChannelId).toBe('UCHnyfMqiRRG1u-2MsSQLbXA');
-    expect(res[0].name).toBe('Veritasium');
+    const res = await parseQuickGrabJson(json);
+    expect(res.failed).toHaveLength(0);
+    expect(res.parsed).toHaveLength(2);
+    expect(res.parsed[0].ytChannelId).toBe('UCHnyfMqiRRG1u-2MsSQLbXA');
+    expect(res.parsed[0].name).toBe('Veritasium');
+  });
+
+  it('extracts video IDs and resolves creator channel from video URLs', async () => {
+    expect(extractVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+    expect(extractVideoId('https://youtu.be/dQw4w9WgXcQ?si=123')).toBe('dQw4w9WgXcQ');
+    expect(extractVideoId('https://www.youtube.com/shorts/dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+
+    const mockFetch = (async () => ({
+      ok: true,
+      text: async () =>
+        '<html><script>{"channelId":"UCuAXFkgsw1L7xaCfnd5JJOw","ownerChannelName":"Rick Astley"}</script></html>',
+    })) as unknown as typeof fetch;
+
+    const resolved = await resolveChannelInput('https://youtu.be/dQw4w9WgXcQ', mockFetch);
+    expect(resolved?.ytChannelId).toBe('UCuAXFkgsw1L7xaCfnd5JJOw');
+    expect(resolved?.name).toBe('Rick Astley');
+  });
+
+  it('parses YouTube channel search HTML results', () => {
+    const fakeData = {
+      contents: {
+        sectionListRenderer: {
+          contents: [
+            {
+              channelRenderer: {
+                channelId: 'UCHnyfMqiRRG1u-2MsSQLbXA',
+                title: { simpleText: 'Veritasium' },
+                navigationEndpoint: { browseEndpoint: { canonicalBaseUrl: '/@veritasium' } },
+                videoCountText: { simpleText: '17M subscribers' },
+                thumbnail: { thumbnails: [{ url: '//yt3.googleusercontent.com/abc' }] },
+                descriptionSnippet: { runs: [{ text: 'Science videos' }] },
+              },
+            },
+          ],
+        },
+      },
+    };
+    const html = `<html><script>var ytInitialData = ${JSON.stringify(fakeData)};</script></html>`;
+    const results = parseChannelSearchHtml(html);
+    expect(results).toHaveLength(1);
+    expect(results[0].ytChannelId).toBe('UCHnyfMqiRRG1u-2MsSQLbXA');
+    expect(results[0].handle).toBe('@veritasium');
+    expect(results[0].thumbnailUrl).toBe('https://yt3.googleusercontent.com/abc');
   });
 
   it('parses YouTube Atom RSS XML feeds', () => {

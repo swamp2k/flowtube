@@ -6,10 +6,27 @@ import { scoreVideo } from './bouncer.js';
 
 const execFileAsync = promisify(execFile);
 
+const YT_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+  'Accept-Language': 'en-US,en;q=0.9',
+  // Generic non-personal EU consent bypass (no login/account cookies)
+  Cookie: 'CONSENT=YES+cb',
+};
+
 export interface ParsedChannelInput {
   ytChannelId: string;
   name: string;
   rssUrl: string;
+}
+
+export interface YoutubeChannelSearchResult {
+  ytChannelId: string;
+  name: string;
+  handle: string | null;
+  subscribers: string | null;
+  thumbnailUrl: string | null;
+  description: string;
 }
 
 export interface RssVideoEntry {
@@ -39,7 +56,6 @@ export function parseTakeoutCsv(csvText: string): ParsedChannelInput[] {
     const line = lines[i];
     if (i === 0 && line.toLowerCase().startsWith('channel id')) continue;
 
-    // Basic CSV split supporting quoted fields
     const fields: string[] = [];
     let current = '';
     let inQuotes = false;
@@ -76,48 +92,95 @@ export function parseTakeoutCsv(csvText: string): ParsedChannelInput[] {
 }
 
 /**
- * Parse YouTube OPML subscription export
+ * Parse Quick-Grab JSON export from youtube.com/feed/channels.
+ * Accepts an array of { ytChannelId?, channelId?, id?, url?, name?, title? }
+ * or an object containing a `subscriptions` array.
  */
-export function parseOpml(opmlText: string): ParsedChannelInput[] {
-  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_' });
-  const doc = parser.parse(opmlText);
-  const results: ParsedChannelInput[] = [];
-  const seen = new Set<string>();
-
-  function walk(node: unknown): void {
-    if (!node || typeof node !== 'object') return;
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item);
-      return;
-    }
-    const rec = node as Record<string, unknown>;
-    const xmlUrl = typeof rec['@_xmlUrl'] === 'string' ? rec['@_xmlUrl'] : '';
-    const title =
-      (typeof rec['@_title'] === 'string' && rec['@_title']) ||
-      (typeof rec['@_text'] === 'string' && rec['@_text']) ||
-      '';
-    if (xmlUrl) {
-      const match = /channel_id=(UC[\w-]{20,})/.exec(xmlUrl);
-      if (match && !seen.has(match[1])) {
-        seen.add(match[1]);
-        results.push({
-          ytChannelId: match[1],
-          name: title || match[1],
-          rssUrl: buildRssUrl(match[1]),
-        });
-      }
-    }
-    if (rec.outline) walk(rec.outline);
-    if (rec.body) walk(rec.body);
-    if (rec.opml) walk(rec.opml);
+export async function parseQuickGrabJson(
+  jsonText: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<{ parsed: ParsedChannelInput[]; failed: string[] }> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(jsonText);
+  } catch {
+    throw new Error('Invalid JSON. Paste the full output from the Quick-Grab script.');
   }
 
-  walk(doc);
-  return results;
+  const list: unknown[] = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { subscriptions?: unknown[] }).subscriptions)
+      ? (raw as { subscriptions: unknown[] }).subscriptions
+      : [];
+
+  const parsed: ParsedChannelInput[] = [];
+  const failed: string[] = [];
+  const seen = new Set<string>();
+
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawId =
+      (typeof rec.ytChannelId === 'string' && rec.ytChannelId.trim()) ||
+      (typeof rec.channelId === 'string' && rec.channelId.trim()) ||
+      (typeof rec.id === 'string' && rec.id.trim()) ||
+      '';
+    const rawName =
+      (typeof rec.name === 'string' && rec.name.trim()) ||
+      (typeof rec.title === 'string' && rec.title.trim()) ||
+      '';
+    const rawUrl = typeof rec.url === 'string' ? rec.url.trim() : '';
+
+    if (/^UC[\w-]{20,}$/.test(rawId)) {
+      if (!seen.has(rawId)) {
+        seen.add(rawId);
+        parsed.push({
+          ytChannelId: rawId,
+          name: rawName || rawId,
+          rssUrl: buildRssUrl(rawId),
+        });
+      }
+      continue;
+    }
+
+    const fallbackInput = rawUrl || rawId;
+    if (fallbackInput) {
+      const resolved = await resolveChannelInput(fallbackInput, fetchFn);
+      if (resolved && !seen.has(resolved.ytChannelId)) {
+        seen.add(resolved.ytChannelId);
+        parsed.push({
+          ytChannelId: resolved.ytChannelId,
+          name: rawName || resolved.name,
+          rssUrl: resolved.rssUrl,
+        });
+      } else if (!resolved) {
+        failed.push(rawName || fallbackInput);
+      }
+    }
+  }
+
+  return { parsed, failed };
 }
 
 /**
- * Resolve a pasted YouTube channel ID, channel URL, RSS URL, or @handle URL.
+ * Extract video ID if the input is a YouTube video / Shorts / youtu.be URL.
+ */
+export function extractVideoId(input: string): string | null {
+  const patterns = [
+    /(?:youtube\.com\/watch\?[^\s]*v=)([\w-]{11})/,
+    /(?:youtu\.be\/)([\w-]{11})/,
+    /(?:youtube\.com\/shorts\/)([\w-]{11})/,
+    /(?:youtube\.com\/live\/)([\w-]{11})/,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(input);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+/**
+ * Resolve a pasted YouTube channel ID, channel URL, video/shorts URL, or @handle.
  */
 export async function resolveChannelInput(
   rawInput: string,
@@ -126,13 +189,13 @@ export async function resolveChannelInput(
   const input = rawInput.trim();
   if (!input) return null;
 
-  // Direct channel ID (UC...)
+  // 1. Direct channel ID (UC...)
   if (/^UC[\w-]{20,}$/.test(input)) {
     const name = (await fetchChannelTitleFromRss(input, fetchFn)) || input;
     return { ytChannelId: input, name, rssUrl: buildRssUrl(input) };
   }
 
-  // URL containing /channel/UC... or channel_id=UC...
+  // 2. URL containing /channel/UC... or channel_id=UC...
   const directMatch = /(?:\/channel\/|channel_id=)(UC[\w-]{20,})/.exec(input);
   if (directMatch) {
     const id = directMatch[1];
@@ -140,7 +203,36 @@ export async function resolveChannelInput(
     return { ytChannelId: id, name, rssUrl: buildRssUrl(id) };
   }
 
-  // Handle or custom URL (e.g., https://www.youtube.com/@mkbhd or @mkbhd)
+  // 3. Video / Shorts / youtu.be URL -> resolve creator's channel
+  const videoId = extractVideoId(input);
+  if (videoId) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const res = await fetchFn(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
+        signal: controller.signal,
+        headers: YT_HEADERS,
+      });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const html = await res.text();
+      const idMatch =
+        /"channelId":"(UC[\w-]{20,})"/.exec(html) ||
+        /"externalChannelId":"(UC[\w-]{20,})"/.exec(html);
+      if (!idMatch) return null;
+      const authorMatch =
+        /"ownerChannelName":"([^"]+)"/.exec(html) || /"author":"([^"]+)"/.exec(html);
+      const id = idMatch[1];
+      const name = authorMatch
+        ? decodeJsonEscapes(authorMatch[1])
+        : (await fetchChannelTitleFromRss(id, fetchFn)) || id;
+      return { ytChannelId: id, name, rssUrl: buildRssUrl(id) };
+    } catch {
+      return null;
+    }
+  }
+
+  // 4. Handle or custom channel URL (e.g. https://www.youtube.com/@mkbhd or @mkbhd)
   let url = input;
   if (input.startsWith('@')) {
     url = `https://www.youtube.com/${input}`;
@@ -153,11 +245,7 @@ export async function resolveChannelInput(
     const timer = setTimeout(() => controller.abort(), 8000);
     const res = await fetchFn(url, {
       signal: controller.signal,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-        'Accept-Language': 'en-US,en;q=0.9',
-      },
+      headers: YT_HEADERS,
     });
     clearTimeout(timer);
     if (!res.ok) return null;
@@ -177,6 +265,114 @@ export async function resolveChannelInput(
   } catch {
     return null;
   }
+}
+
+/**
+ * Search YouTube channels by name without any API key or personal cookies.
+ */
+export async function searchYoutubeChannels(
+  query: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<YoutubeChannelSearchResult[]> {
+  const q = query.trim();
+  if (!q) return [];
+
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=EgIQAg%253D%253D`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  const res = await fetchFn(url, { signal: controller.signal, headers: YT_HEADERS });
+  clearTimeout(timer);
+  if (!res.ok) return [];
+
+  const html = await res.text();
+  return parseChannelSearchHtml(html);
+}
+
+/**
+ * Extract channelRenderer entries from YouTube search HTML (`ytInitialData`).
+ */
+export function parseChannelSearchHtml(html: string): YoutubeChannelSearchResult[] {
+  const marker = 'var ytInitialData = ';
+  const altMarker = 'window["ytInitialData"] = ';
+  let idx = html.indexOf(marker);
+  let startOffset = marker.length;
+  if (idx === -1) {
+    idx = html.indexOf(altMarker);
+    startOffset = altMarker.length;
+  }
+  if (idx === -1) return [];
+
+  const jsonStart = idx + startOffset;
+  const scriptEnd = html.indexOf(';</script>', jsonStart);
+  if (scriptEnd === -1) return [];
+
+  let data: unknown;
+  try {
+    data = JSON.parse(html.slice(jsonStart, scriptEnd));
+  } catch {
+    return [];
+  }
+
+  const results: YoutubeChannelSearchResult[] = [];
+  const seen = new Set<string>();
+
+  function walk(node: unknown): void {
+    if (!node || typeof node !== 'object' || results.length >= 12) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    if (rec.channelRenderer && typeof rec.channelRenderer === 'object') {
+      const cr = rec.channelRenderer as Record<string, unknown>;
+      const channelId = typeof cr.channelId === 'string' ? cr.channelId : '';
+      const titleObj = cr.title as { simpleText?: string } | undefined;
+      const name = titleObj?.simpleText?.trim() || '';
+      if (channelId && /^UC[\w-]{20,}$/.test(channelId) && name && !seen.has(channelId)) {
+        seen.add(channelId);
+
+        const navUrl = (
+          cr.navigationEndpoint as { browseEndpoint?: { canonicalBaseUrl?: string } } | undefined
+        )?.browseEndpoint?.canonicalBaseUrl;
+        const handle = navUrl && navUrl.startsWith('/@') ? navUrl.slice(1) : null;
+
+        const subObj = cr.subscriberCountText as { simpleText?: string } | undefined;
+        const videoObj = cr.videoCountText as { simpleText?: string } | undefined;
+        const subscribers =
+          (subObj?.simpleText && !subObj.simpleText.startsWith('@') ? subObj.simpleText : null) ||
+          videoObj?.simpleText ||
+          null;
+
+        const thumbs = (cr.thumbnail as { thumbnails?: Array<{ url?: string }> } | undefined)?.thumbnails;
+        const rawThumb = thumbs?.[thumbs.length - 1]?.url || thumbs?.[0]?.url || null;
+        const thumbnailUrl = rawThumb
+          ? rawThumb.startsWith('//')
+            ? `https:${rawThumb}`
+            : rawThumb
+          : null;
+
+        const descRuns = (cr.descriptionSnippet as { runs?: Array<{ text?: string }> } | undefined)?.runs;
+        const description = (descRuns ?? []).map((r) => r.text ?? '').join('').trim();
+
+        results.push({
+          ytChannelId: channelId,
+          name,
+          handle,
+          subscribers,
+          thumbnailUrl,
+          description,
+        });
+      }
+      return;
+    }
+
+    for (const val of Object.values(rec)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  }
+
+  walk(data);
+  return results;
 }
 
 async function fetchChannelTitleFromRss(
@@ -206,6 +402,14 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&#39;/g, "'");
+}
+
+function decodeJsonEscapes(str: string): string {
+  try {
+    return JSON.parse(`"${str.replace(/"/g, '\\"')}"`) as string;
+  } catch {
+    return str;
+  }
 }
 
 /**
@@ -272,11 +476,7 @@ export async function fetchVideoDurationSec(
     const timer = setTimeout(() => controller.abort(), 6000);
     const res = await fetchFn(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
       signal: controller.signal,
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-        'Accept-Language': 'en-US,en;q=0.9',
-      },
+      headers: YT_HEADERS,
     });
     clearTimeout(timer);
     if (res.ok) {
