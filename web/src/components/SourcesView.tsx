@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Upload, RefreshCw, Trash2, Plus, Search, Copy, Check, ExternalLink, Sparkles } from 'lucide-react';
 import { api } from '../api';
+import { copyToClipboard } from '../utils/clipboard';
 import type { YoutubeChannelSearchResult, YoutubeSource } from '../types';
 
 const QUICK_GRAB_SNIPPET = `(async()=>{let n=0,s=0;while(s<3){window.scrollTo(0,document.documentElement.scrollHeight);await new Promise(r=>setTimeout(r,1000));const c=document.querySelectorAll('ytd-channel-renderer').length;s=c===n?s+1:0;n=c;}const map=new Map();document.querySelectorAll('ytd-channel-renderer').forEach(el=>{const d=el.data||el.__data?.data;const id=d?.channelId;const name=d?.title?.simpleText||el.querySelector('#text')?.textContent?.trim();const href=el.querySelector('a#main-link')?.getAttribute('href');if(id&&/^UC[\\w-]{20,}$/.test(id))map.set(id,{ytChannelId:id,name:name||id});else if(href)map.set(href,{url:'https://www.youtube.com'+href,name:name||href});});const json=JSON.stringify([...map.values()],null,2);try{copy(json)}catch{}try{await navigator.clipboard.writeText(json)}catch{}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([json],{type:'application/json'}));a.download='flowtube-subscriptions.json';a.click();console.log('FlowTube exported '+map.size+' subscriptions!');})();`;
@@ -63,10 +64,14 @@ export function SourcesView() {
     }
   };
 
-  const handleCopyScript = () => {
-    void navigator.clipboard.writeText(QUICK_GRAB_SNIPPET);
-    setCopiedScript(true);
-    setTimeout(() => setCopiedScript(false), 2000);
+  const handleCopyScript = async () => {
+    const ok = await copyToClipboard(QUICK_GRAB_SNIPPET);
+    if (ok) {
+      setCopiedScript(true);
+      setTimeout(() => setCopiedScript(false), 2000);
+    } else {
+      setNotice('Could not copy automatically — select the script box below and press Ctrl+C / Cmd+C.');
+    }
   };
 
   const handleFileUpload = async (file: File | undefined) => {
@@ -284,14 +289,23 @@ export function SourcesView() {
                 </li>
                 <li>Paste the JSON below (or click <strong>Upload JSON</strong> above) and hit <strong>Import</strong>.</li>
               </ol>
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
-                  onClick={handleCopyScript}
+                  type="button"
+                  onClick={() => void handleCopyScript()}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700"
                 >
                   {copiedScript ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
                   {copiedScript ? 'Copied Quick-Grab Script!' : 'Copy Quick-Grab Script'}
                 </button>
+                <input
+                  type="text"
+                  readOnly
+                  value={QUICK_GRAB_SNIPPET}
+                  onFocus={(e) => e.currentTarget.select()}
+                  aria-label="Quick-Grab script"
+                  className="min-w-[200px] flex-1 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] text-slate-400 focus:border-sky-600 focus:text-slate-200 focus:outline-none"
+                />
               </div>
             </div>
 

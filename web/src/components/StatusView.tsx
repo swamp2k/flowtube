@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw, Radio, Users, Tv, Copy, Check, Rss, Cpu } from 'lucide-react';
 import { api } from '../api';
+import { copyToClipboard } from '../utils/clipboard';
 import type { StatusResponse } from '../types';
 
 function formatTime(iso: string): string {
@@ -59,10 +60,12 @@ export function StatusView() {
     }
   };
 
-  const copyText = (key: string, value: string) => {
-    void navigator.clipboard.writeText(value);
-    setCopied(key);
-    setTimeout(() => setCopied(null), 1500);
+  const copyText = async (key: string, value: string) => {
+    const ok = await copyToClipboard(value);
+    if (ok) {
+      setCopied(key);
+      setTimeout(() => setCopied(null), 1500);
+    }
   };
 
   const origin = window.location.origin;
