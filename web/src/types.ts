@@ -1,5 +1,6 @@
 export type VoteBouncerAction = 'block' | 'graveyard' | 'allow';
 export type HwAccelMode = 'auto' | 'nvenc' | 'vaapi' | 'cpu';
+export type LlmProvider = 'disabled' | 'openai' | 'anthropic' | 'gemini';
 export type PostPrimeSource =
   | 'off'
   | 'library_genre'
@@ -20,6 +21,10 @@ export interface AppSettings {
   plex_url: string;
   plex_token: string;
   hw_accel: HwAccelMode;
+  llm_provider: LlmProvider;
+  llm_api_key: string;
+  llm_base_url: string;
+  llm_model: string;
 }
 
 export interface YoutubeSource {
@@ -64,6 +69,11 @@ export interface TvChannel {
   post_prime_start: string;
   allow_movie_overrun: number;
   enabled: number;
+  rewrite_titles: number;
+  loop_pool: number;
+  repeat_cooldown_hours: number;
+  broadcast_start_hour: string | null;
+  broadcast_end_hour: string | null;
   sourceIds: number[];
   dayparts: Daypart[];
 }

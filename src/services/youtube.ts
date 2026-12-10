@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { XMLParser } from 'fast-xml-parser';
 import type { DB, YoutubeSourceRow } from '../db/index.js';
 import { scoreVideo } from './bouncer.js';
+import { rewritePendingTitles } from './titleRewriter.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -641,7 +642,7 @@ export async function pollSource(
   source: YoutubeSourceRow,
   fetchFn: typeof fetch = fetch,
   now: Date = new Date(),
-): Promise<{ fetched: number; added: number; skippedShorts: number }> {
+): Promise<{ fetched: number; added: number; skippedShorts: number; addedVideoIds: string[] }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   const res = await fetchFn(source.rss_url, {
@@ -661,6 +662,7 @@ export async function pollSource(
 
   let added = 0;
   let skippedShorts = 0;
+  const addedVideoIds: string[] = [];
   const existingStmt = db.prepare('SELECT yt_video_id FROM videos WHERE yt_video_id = ?');
   const insertVideo = db.prepare(
     `INSERT OR REPLACE INTO videos
@@ -698,6 +700,7 @@ export async function pollSource(
       entry.ytVideoId,
     );
     added++;
+    addedVideoIds.push(entry.ytVideoId);
   }
 
   updateSourceHygieneMetrics(db, source.id, entries, now);
@@ -705,17 +708,25 @@ export async function pollSource(
     now.toISOString(),
     source.id,
   );
-  return { fetched: entries.length, added, skippedShorts };
+  return { fetched: entries.length, added, skippedShorts, addedVideoIds };
 }
 
 /**
- * Poll all enabled YouTube sources sequentially (backing off dormant >180d feeds to weekly).
+ * Poll all enabled YouTube sources sequentially (backing off dormant >180d feeds to weekly),
+ * then batch-rewrite titles for newly ingested videos on channels with rewrite_titles = 1.
  */
 export async function pollAllSources(
   db: DB,
   fetchFn: typeof fetch = fetch,
   options: { force?: boolean; now?: Date } = {},
-): Promise<{ polled: number; added: number; skippedShorts: number; skippedDormant: number; errors: string[] }> {
+): Promise<{
+  polled: number;
+  added: number;
+  skippedShorts: number;
+  skippedDormant: number;
+  titlesRewritten: number;
+  errors: string[];
+}> {
   const now = options.now ?? new Date();
   const sources = db
     .prepare('SELECT * FROM youtube_sources WHERE enabled = 1')
@@ -725,6 +736,7 @@ export async function pollAllSources(
   let added = 0;
   let skippedShorts = 0;
   let skippedDormant = 0;
+  const allAddedIds: string[] = [];
   const errors: string[] = [];
 
   for (const source of sources) {
@@ -744,9 +756,18 @@ export async function pollAllSources(
       polled++;
       added += res.added;
       skippedShorts += res.skippedShorts;
+      allAddedIds.push(...res.addedVideoIds);
     } catch (err) {
       errors.push(err instanceof Error ? err.message : String(err));
     }
   }
-  return { polled, added, skippedShorts, skippedDormant, errors };
+
+  let titlesRewritten = 0;
+  if (allAddedIds.length > 0) {
+    const rw = await rewritePendingTitles(db, { videoIds: allAddedIds, fetchFn });
+    titlesRewritten = rw.rewritten;
+    errors.push(...rw.errors);
+  }
+
+  return { polled, added, skippedShorts, skippedDormant, titlesRewritten, errors };
 }

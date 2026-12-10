@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Plus, Trash2, Save, Clock, Film } from 'lucide-react';
+import { Plus, Trash2, Save, Clock, Film, Sparkles } from 'lucide-react';
 import { api } from '../api';
 import type { PostPrimeSource, TvChannel, YoutubeSource } from '../types';
 
@@ -273,6 +273,11 @@ function ChannelEditor(props: {
   const [channelNumber, setChannelNumber] = useState(String(channel.channel_number));
   const [logoUrl, setLogoUrl] = useState(channel.logo_url ?? '');
   const [enabled, setEnabled] = useState(Boolean(channel.enabled));
+  const [rewriteTitles, setRewriteTitles] = useState(Boolean(channel.rewrite_titles));
+  const [loopPool, setLoopPool] = useState(channel.loop_pool !== 0);
+  const [repeatCooldownHours, setRepeatCooldownHours] = useState(String(channel.repeat_cooldown_hours ?? 24));
+  const [broadcastStart, setBroadcastStart] = useState(channel.broadcast_start_hour ?? '');
+  const [broadcastEnd, setBroadcastEnd] = useState(channel.broadcast_end_hour ?? '');
   const [sourceIds, setSourceIds] = useState<number[]>(channel.sourceIds);
   const [postPrimeSource, setPostPrimeSource] = useState<PostPrimeSource>(channel.post_prime_source);
   const [postPrimeStart, setPostPrimeStart] = useState(channel.post_prime_start || '22:30');
@@ -297,6 +302,11 @@ function ChannelEditor(props: {
       channel_number: Number(channelNumber),
       logo_url: logoUrl || null,
       enabled,
+      rewrite_titles: rewriteTitles,
+      loop_pool: loopPool,
+      repeat_cooldown_hours: Math.max(0, Number(repeatCooldownHours || 0)),
+      broadcast_start_hour: broadcastStart.trim() || null,
+      broadcast_end_hour: broadcastEnd.trim() || null,
       sourceIds,
       post_prime_source: postPrimeSource,
       post_prime_start: postPrimeStart,
@@ -354,6 +364,64 @@ function ChannelEditor(props: {
           placeholder="https://..."
           className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200"
         />
+      </div>
+
+      {/* Curation & Broadcast Rules */}
+      <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
+        <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-300">
+          <Sparkles className="h-4 w-4 text-sky-400" />
+          EPG Titles & Broadcast Rules
+        </div>
+        <div className="flex flex-col gap-2">
+          <label className="inline-flex items-center gap-2 text-xs text-slate-200">
+            <input
+              type="checkbox"
+              checked={rewriteTitles}
+              onChange={(e) => setRewriteTitles(e.target.checked)}
+            />
+            <span>
+              <strong>AI Clickbait Title Rewriter</strong> — rewrite sensational titles into calm TV-guide titles during ingest (preserves original titles)
+            </span>
+          </label>
+          <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={loopPool}
+              onChange={(e) => setLoopPool(e.target.checked)}
+            />
+            Allow looping backlog when repeat cooldown is exhausted (recommended for smaller channels like Comedy)
+          </label>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-3 pt-1">
+          <div>
+            <label className="block text-xs text-slate-400">Repeat Cooldown (hours)</label>
+            <input
+              type="number"
+              min={0}
+              value={repeatCooldownHours}
+              onChange={(e) => setRepeatCooldownHours(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">Broadcast Start (optional)</label>
+            <input
+              type="time"
+              value={broadcastStart}
+              onChange={(e) => setBroadcastStart(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">Broadcast End (optional)</label>
+            <input
+              type="time"
+              value={broadcastEnd}
+              onChange={(e) => setBroadcastEnd(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+            />
+          </div>
+        </div>
       </div>
 
       {/* Assigned Subscriptions */}

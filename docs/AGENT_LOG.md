@@ -44,3 +44,12 @@
   - Updated scheduler (`src/services/scheduler.ts`) for `epg_title -> original_title` fallback, broadcast windows, and `loop_pool` + `repeat_cooldown_hours` enforcement.
   - Added `recordTuneEvent` on lazy-tune viewer disconnect in `src/services/streamer.ts` (flagging <15s channel-surf flips).
   - Added `tests/milestone1.test.ts` covering all Milestone 1 verification criteria.
+
+## 2026-12-10 — Milestone 2: Per-Channel AI Clickbait Title Rewriter
+- **Agent:** Gemini 4 Neon (High)
+- **Summary of changes:**
+  - Added fail-safe zero-dependency LLM JSON client (`src/services/llm.ts`) supporting OpenAI-compatible (OpenAI/OpenRouter/Ollama), Anthropic, Gemini, and `disabled`, with settings + env fallbacks (`LLM_PROVIDER`, `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`).
+  - Added batched per-channel clickbait title rewriter (`src/services/titleRewriter.ts`) targeting only channels with `rewrite_titles = 1`, writing exclusively to `videos.epg_title` (never mutating `videos.title`), and failing safely to `NULL` so XMLTV falls back cleanly.
+  - Hooked batched title rewriting into RSS ingest (`pollAllSources` & `POST /api/sources/:id/poll`) plus manual `POST /api/titles/rewrite`.
+  - Exposed per-channel `rewrite_titles` toggle (plus `loop_pool`, `repeat_cooldown_hours`, broadcast window) in `web/src/components/ChannelsView.tsx` and AI Provider settings in `web/src/components/SettingsView.tsx`.
+  - Added `tests/milestone2.test.ts` covering 5 rewritten vs 2 untouched titles, ingest-time batching, and disabled/error graceful fallback.

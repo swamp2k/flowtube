@@ -14,6 +14,7 @@ import {
   type ParsedChannelInput,
 } from '../services/youtube.js';
 import { getCurrentSlot, rebuildAllSchedules } from '../services/scheduler.js';
+import { rewritePendingTitles } from '../services/titleRewriter.js';
 import {
   listJellyfinGenres,
   listJellyfinLibraries,
@@ -214,7 +215,18 @@ export function registerApiRoutes(
       | YoutubeSourceRow
       | undefined;
     if (!source) return reply.code(404).send({ error: 'Source not found' });
-    return await pollSource(db, source);
+    const res = await pollSource(db, source);
+    let titlesRewritten = 0;
+    if (res.addedVideoIds.length > 0) {
+      const rw = await rewritePendingTitles(db, { videoIds: res.addedVideoIds });
+      titlesRewritten = rw.rewritten;
+    }
+    return { ...res, titlesRewritten };
+  });
+
+  // Batch-rewrite pending titles for channels with rewrite_titles enabled
+  app.post('/api/titles/rewrite', async () => {
+    return await rewritePendingTitles(db);
   });
 
   // TV Channels

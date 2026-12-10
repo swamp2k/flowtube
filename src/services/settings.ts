@@ -2,6 +2,7 @@ import type { DB } from '../db/index.js';
 
 export type VoteBouncerAction = 'block' | 'graveyard' | 'allow';
 export type HwAccelMode = 'auto' | 'nvenc' | 'vaapi' | 'cpu';
+export type LlmProvider = 'disabled' | 'openai' | 'anthropic' | 'gemini';
 
 export interface AppSettings {
   maintenance_enabled: boolean;
@@ -15,6 +16,10 @@ export interface AppSettings {
   plex_url: string;
   plex_token: string;
   hw_accel: HwAccelMode;
+  llm_provider: LlmProvider;
+  llm_api_key: string;
+  llm_base_url: string;
+  llm_model: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -29,6 +34,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   plex_url: '',
   plex_token: '',
   hw_accel: 'auto',
+  llm_provider: 'disabled',
+  llm_api_key: '',
+  llm_base_url: '',
+  llm_model: '',
 };
 
 export function getSettings(db: DB): AppSettings {
@@ -47,6 +56,22 @@ export function getSettings(db: DB): AppSettings {
       ? hwRaw
       : 'auto';
 
+  const llmProvRaw = map.get('llm_provider') || process.env.LLM_PROVIDER || DEFAULT_SETTINGS.llm_provider;
+  const llmProvider: LlmProvider =
+    llmProvRaw === 'openai' ||
+    llmProvRaw === 'anthropic' ||
+    llmProvRaw === 'gemini' ||
+    llmProvRaw === 'disabled'
+      ? llmProvRaw
+      : 'disabled';
+
+  const envApiKey =
+    process.env.LLM_API_KEY ||
+    process.env.OPENAI_API_KEY ||
+    process.env.ANTHROPIC_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    '';
+
   return {
     maintenance_enabled: (map.get('maintenance_enabled') ?? 'true') === 'true',
     maintenance_start: map.get('maintenance_start') ?? DEFAULT_SETTINGS.maintenance_start,
@@ -59,6 +84,10 @@ export function getSettings(db: DB): AppSettings {
     plex_url: (map.get('plex_url') ?? '').replace(/\/+$/, ''),
     plex_token: map.get('plex_token') ?? '',
     hw_accel: hwAccel,
+    llm_provider: llmProvider,
+    llm_api_key: map.get('llm_api_key') || envApiKey,
+    llm_base_url: (map.get('llm_base_url') || process.env.LLM_BASE_URL || '').replace(/\/+$/, ''),
+    llm_model: map.get('llm_model') || process.env.LLM_MODEL || '',
   };
 }
 
@@ -73,7 +102,10 @@ export function updateSettings(db: DB, patch: Partial<AppSettings>): AppSettings
       if (v === undefined) continue;
       if (!(k in DEFAULT_SETTINGS)) continue;
       const strVal = typeof v === 'boolean' ? String(v) : String(v);
-      const normalized = k === 'jellyfin_url' || k === 'plex_url' ? strVal.replace(/\/+$/, '') : strVal;
+      const normalized =
+        k === 'jellyfin_url' || k === 'plex_url' || k === 'llm_base_url'
+          ? strVal.replace(/\/+$/, '')
+          : strVal;
       upsert.run(k, normalized);
     }
   });

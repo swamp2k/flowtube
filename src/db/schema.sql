@@ -19,7 +19,11 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('jellyfin_api_key', ''),
     ('plex_url', ''),
     ('plex_token', ''),
-    ('hw_accel', 'auto'); -- 'auto' | 'nvenc' | 'vaapi' | 'cpu'
+    ('hw_accel', 'auto'), -- 'auto' | 'nvenc' | 'vaapi' | 'cpu'
+    ('llm_provider', 'disabled'), -- 'disabled' | 'openai' | 'anthropic' | 'gemini'
+    ('llm_api_key', ''),
+    ('llm_base_url', ''),
+    ('llm_model', '');
 
 -- Imported YouTube subscriptions (polled via free RSS feeds)
 CREATE TABLE IF NOT EXISTS youtube_sources (

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Save, ShieldAlert, Clock, Server, Cpu } from 'lucide-react';
+import { Save, ShieldAlert, Clock, Server, Cpu, Sparkles } from 'lucide-react';
 import { api } from '../api';
-import type { AppSettings, HwAccelMode, VoteBouncerAction } from '../types';
+import type { AppSettings, HwAccelMode, LlmProvider, VoteBouncerAction } from '../types';
 
 export function SettingsView() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -171,6 +171,71 @@ export function SettingsView() {
               disabled={settings.vote_bouncer_action !== 'graveyard'}
               onChange={(e) => setSettings({ ...settings, graveyard_start_hour: e.target.value })}
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 disabled:opacity-40"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* AI Provider (LLM) */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+          <Sparkles className="h-4 w-4 text-sky-400" />
+          AI Provider (Clickbait Title Rewriter & TV Director)
+        </div>
+        <p className="text-xs text-slate-400">
+          Optional LLM provider for opt-in EPG title rewriting during RSS ingest. Never called during live streaming or XMLTV serving.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs text-slate-400">Provider</label>
+            <select
+              value={settings.llm_provider}
+              onChange={(e) => setSettings({ ...settings, llm_provider: e.target.value as LlmProvider })}
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+            >
+              <option value="disabled">Disabled</option>
+              <option value="openai">OpenAI / OpenAI-Compatible (OpenRouter, Ollama)</option>
+              <option value="anthropic">Anthropic (Claude)</option>
+              <option value="gemini">Google Gemini</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">Model (optional override)</label>
+            <input
+              type="text"
+              value={settings.llm_model}
+              disabled={settings.llm_provider === 'disabled'}
+              onChange={(e) => setSettings({ ...settings, llm_model: e.target.value })}
+              placeholder={
+                settings.llm_provider === 'anthropic'
+                  ? 'claude-3-5-haiku-latest'
+                  : settings.llm_provider === 'gemini'
+                    ? 'gemini-2.0-flash'
+                    : 'gpt-4o-mini'
+              }
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 disabled:opacity-40"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">API Key</label>
+            <input
+              type="password"
+              value={settings.llm_api_key}
+              disabled={settings.llm_provider === 'disabled'}
+              onChange={(e) => setSettings({ ...settings, llm_api_key: e.target.value })}
+              placeholder="Or set LLM_API_KEY env var"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 disabled:opacity-40"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">Base URL (optional — e.g. Ollama / OpenRouter)</label>
+            <input
+              type="text"
+              value={settings.llm_base_url}
+              disabled={settings.llm_provider === 'disabled'}
+              onChange={(e) => setSettings({ ...settings, llm_base_url: e.target.value })}
+              placeholder="Leave blank for provider default"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 disabled:opacity-40"
             />
           </div>
         </div>
