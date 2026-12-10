@@ -145,6 +145,7 @@ export function resolveEffectiveHwAccel(mode: HwAccelMode, caps: HwCapabilities)
 
 /**
  * Resolve raw ad-free YouTube stream URL(s) on demand via yt-dlp (no personal cookies).
+ * Prefers native 720p H.264/VP9 (matching our 720p30 broadcast spec and Pascal NVDEC).
  */
 export async function defaultResolveYoutubeUrl(videoId: string): Promise<ResolvedStreamSource> {
   const { stdout } = await execFileAsync(
@@ -153,7 +154,7 @@ export async function defaultResolveYoutubeUrl(videoId: string): Promise<Resolve
       '--no-playlist',
       '--no-warnings',
       '-f',
-      'best[height<=1080][ext=mp4]/bestvideo[height<=1080][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best',
+      'best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=720][vcodec!=av01]+bestaudio/best[height<=1080][ext=mp4]/bestvideo[height<=1080][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best',
       '--get-url',
       `https://www.youtube.com/watch?v=${videoId}`,
     ],
@@ -358,6 +359,7 @@ export function buildFfmpegArgs(params: {
   remainingSec: number;
   sourceUrls: string[];
   hwAccel?: ActiveHwAccel;
+  hwDecode?: boolean;
   channelName?: string;
   fontPath?: string | null;
 }): string[] {
@@ -367,6 +369,7 @@ export function buildFfmpegArgs(params: {
     remainingSec,
     sourceUrls,
     hwAccel = 'cpu',
+    hwDecode = hwAccel === 'nvenc',
     channelName,
     fontPath,
   } = params;
@@ -441,10 +444,12 @@ export function buildFfmpegArgs(params: {
 
   const args: string[] = ['-hide_banner', '-loglevel', 'error', '-fflags', '+genpts', ...preInputArgs, '-re'];
   const seekStr = String(Math.max(0, Math.floor(seekOffsetSec)));
+  const cudaDecodeArgs = hwAccel === 'nvenc' && hwDecode ? ['-hwaccel', 'cuda'] : [];
 
   if (sourceUrls.length >= 2) {
-    // Separate video + audio URLs from yt-dlp
+    // Separate video + audio URLs from yt-dlp (apply CUDA NVDEC only to the video input)
     args.push(
+      ...cudaDecodeArgs,
       '-reconnect',
       '1',
       '-reconnect_streamed',
@@ -472,6 +477,7 @@ export function buildFfmpegArgs(params: {
     );
   } else {
     args.push(
+      ...cudaDecodeArgs,
       '-reconnect',
       '1',
       '-reconnect_streamed',
@@ -757,7 +763,7 @@ class ChannelStreamSession {
     });
   }
 
-  private async playNextSegment(forceCpuFallback = false): Promise<void> {
+  private async playNextSegment(fallbackStage: 0 | 1 | 2 = 0): Promise<void> {
     if (this.stopped || this.viewers.size === 0) return;
     this.starting = true;
 
@@ -805,7 +811,11 @@ class ChannelStreamSession {
         remainingSec = Math.max(5, Math.ceil((endMs - freshNow) / 1000));
       }
 
-      const hwAccel: ActiveHwAccel = forceCpuFallback ? 'cpu' : this.getActiveHwAccel();
+      // Two-stage fallback: stage 0 = configured HW + NVDEC, stage 1 = NVENC w/ software decode, stage 2 = CPU
+      const configuredHw = this.getActiveHwAccel();
+      const hwAccel: ActiveHwAccel = fallbackStage >= 2 ? 'cpu' : configuredHw;
+      const hwDecode = hwAccel === 'nvenc' && fallbackStage === 0;
+      const nextFallbackStage: 1 | 2 = hwAccel === 'nvenc' && fallbackStage === 0 ? 1 : 2;
       const isProgram = Boolean(slot && slot.item_type !== 'maintenance' && sourceUrls.length > 0);
       const args = buildFfmpegArgs({
         slot,
@@ -813,12 +823,13 @@ class ChannelStreamSession {
         remainingSec,
         sourceUrls,
         hwAccel,
+        hwDecode,
         channelName,
         fontPath: this.fontPath,
       });
 
       this.logger.info(
-        `Channel ${this.channelId}: starting segment "${slot?.title ?? 'Standby Slate'}" hw=${hwAccel} seek=${seekOffsetSec}s rem=${remainingSec}s`,
+        `Channel ${this.channelId}: starting segment "${slot?.title ?? 'Standby Slate'}" hw=${hwAccel}${hwDecode ? '+cuda_dec' : ''} seek=${seekOffsetSec}s rem=${remainingSec}s`,
       );
 
       this.spawnSegmentProcess({
@@ -826,7 +837,7 @@ class ChannelStreamSession {
         hwAccel,
         isBumper: false,
         isProgram,
-        onQuickHwFailure: () => void this.playNextSegment(true),
+        onQuickHwFailure: () => void this.playNextSegment(nextFallbackStage),
         onComplete: (code, signal) => {
           // Insert a 5-second station ident bumper between consecutive real program segments
           if (code === 0 && this.lastSegmentWasProgram && !this.lastSegmentWasBumper) {

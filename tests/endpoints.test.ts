@@ -123,6 +123,40 @@ describe('Tuner, HDHomeRun, and REST API endpoints', () => {
     });
     expect(args).toContain('h264_nvenc');
     expect(args).not.toContain('libx264');
+    // Synthetic slate never adds -hwaccel cuda
+    expect(args).not.toContain('-hwaccel');
+
+    // Program stream with nvenc enables CUDA NVDEC (-hwaccel cuda) by default, and disables when hwDecode=false
+    const progSlot = {
+      id: 1,
+      tv_channel_id: 1,
+      item_type: 'youtube' as const,
+      external_id: 'vid1',
+      title: 'Test',
+      description: null,
+      thumbnail_url: null,
+      start_time: '2026-10-01T10:00:00.000Z',
+      end_time: '2026-10-01T10:15:00.000Z',
+      duration_sec: 900,
+    };
+    const nvdecArgs = buildFfmpegArgs({
+      slot: progSlot,
+      seekOffsetSec: 10,
+      remainingSec: 890,
+      sourceUrls: ['https://video.example/v.mp4', 'https://audio.example/a.m4a'],
+      hwAccel: 'nvenc',
+    });
+    expect(nvdecArgs).toContain('-hwaccel');
+    expect(nvdecArgs).toContain('cuda');
+    const swDecArgs = buildFfmpegArgs({
+      slot: progSlot,
+      seekOffsetSec: 10,
+      remainingSec: 890,
+      sourceUrls: ['https://video.example/v.mp4'],
+      hwAccel: 'nvenc',
+      hwDecode: false,
+    });
+    expect(swDecArgs).not.toContain('-hwaccel');
   });
 
   it('normalizes program streams to 720p30 + dynaudnorm with a single -vf for VAAPI and uses SMPTE bars on off-air slates', () => {

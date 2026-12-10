@@ -96,3 +96,9 @@
   - Implemented `callPaseoLlmJson` & `testPaseoConnection` using `@getpaseo/cli` against the configured Paseo daemon host (`llm_base_url` / `PASEO_HOST`): runs ephemeral turns inside a hidden `--background` workspace, reads the final `assistant_message` via `paseo logs --json`, parses JSON cleanly, and deletes the agent + archives the background workspace in `finally`.
   - Exposed `POST /api/llm/paseo/test`, updated `SettingsView.tsx` with Paseo host/model fields + Test Paseo Connection button, and installed `@getpaseo/cli` in `Dockerfile`.
   - Added unit tests in `tests/milestone3.test.ts` verifying Paseo invocation, JSON extraction, and cleanup.
+
+## 2026-12-10 — Native 720p yt-dlp Selection & CUDA NVDEC Hardware Decoding
+- **Agent:** Gemini 4 Neon (High)
+- **Summary of changes:**
+  - Updated `defaultResolveYoutubeUrl()` (`src/services/streamer.ts`) to prefer native 720p H.264/VP9 streams (`height<=720`, avoiding AV1 where possible) to match our 720p30 broadcast spec without CPU downscaling.
+  - Enabled CUDA NVDEC (`-hwaccel cuda`) on real program video inputs when `hwAccel === 'nvenc'`, with a two-stage automatic fallback (`NVDEC+NVENC` → `SW decode+NVENC` → `CPU libx264`).
