@@ -1,14 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Save, ShieldAlert, Clock, Server, Cpu, Sparkles } from 'lucide-react';
+import { Save, ShieldAlert, Clock, Server, Cpu, Sparkles, Bell, ArrowRight } from 'lucide-react';
 import { api } from '../api';
-import type { AppSettings, HwAccelMode, LlmProvider, VoteBouncerAction } from '../types';
+import type { AppSettings, HwAccelMode, LlmProvider, RatingsReviewResponse, VoteBouncerAction } from '../types';
 
-export function SettingsView() {
+export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [jfTest, setJfTest] = useState<string | null>(null);
   const [plexTest, setPlexTest] = useState<string | null>(null);
+  const [runningReview, setRunningReview] = useState(false);
+  const [reviewResult, setReviewResult] = useState<RatingsReviewResponse | null>(null);
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
   useEffect(() => {
     void api.getSettings().then(setSettings);
@@ -50,6 +53,31 @@ export function SettingsView() {
         ? `Connected to ${res.serverName ?? 'Plex'} (v${res.version ?? '?'})`
         : `Connection failed: ${res.error}`,
     );
+  };
+
+  const handleRunDirectorReview = async () => {
+    setRunningReview(true);
+    setReviewError(null);
+    setReviewResult(null);
+    try {
+      // Persist any unsaved webhook/URL/LLM edits before triggering
+      const saved = await api.updateSettings(settings);
+      setSettings(saved);
+      const res = await api.runDirectorReviewNow();
+      setReviewResult(res);
+      setSettings(await api.getSettings());
+    } catch (err) {
+      let msg = err instanceof Error ? err.message : 'Director review failed';
+      try {
+        const parsed = JSON.parse(msg) as { error?: string };
+        if (parsed.error) msg = parsed.error;
+      } catch {
+        // plain string
+      }
+      setReviewError(msg);
+    } finally {
+      setRunningReview(false);
+    }
   };
 
   return (
@@ -239,6 +267,95 @@ export function SettingsView() {
             />
           </div>
         </div>
+      </div>
+
+      {/* 14-Day Director Ratings Memo (Discord Webhook) */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+            <Bell className="h-4 w-4 text-sky-400" />
+            14-Day Director Ratings Memo (Discord Webhook)
+          </div>
+          {settings.director_last_review_at && (
+            <span className="text-[11px] text-slate-400">
+              Last review: {new Date(settings.director_last_review_at).toLocaleString()}
+            </span>
+          )}
+        </div>
+        <p className="text-xs text-slate-400">
+          Every 14 days, the TV Director reviews real watch-time stats (ignoring &lt;15s flips), sends a short ratings memo to Discord via plain HTTP webhook, and saves any suggested lineup tweaks as a pending draft.
+        </p>
+        <label className="inline-flex items-center gap-2.5 text-sm text-slate-200">
+          <input
+            type="checkbox"
+            checked={settings.director_review_enabled}
+            onChange={(e) => setSettings({ ...settings, director_review_enabled: e.target.checked })}
+          />
+          Enable scheduled 14-day Director Ratings Memo
+        </label>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs text-slate-400">Discord Webhook URL</label>
+            <input
+              type="password"
+              value={settings.discord_webhook_url}
+              onChange={(e) => setSettings({ ...settings, discord_webhook_url: e.target.value })}
+              placeholder="https://discord.com/api/webhooks/... (or DISCORD_WEBHOOK_URL env)"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">FlowTube Public URL (link in Discord memo)</label>
+            <input
+              type="text"
+              value={settings.flowtube_public_url}
+              onChange={(e) => setSettings({ ...settings, flowtube_public_url: e.target.value })}
+              placeholder="http://192.168.50.50:8484 (or FLOWTUBE_PUBLIC_URL env)"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+            />
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={() => void handleRunDirectorReview()}
+            disabled={runningReview}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-sky-700/70 bg-sky-950/60 px-3.5 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-900/60 disabled:opacity-50"
+          >
+            <Sparkles className={`h-3.5 w-3.5 ${runningReview ? 'animate-spin' : ''}`} />
+            {runningReview ? 'Running Director Review…' : 'Run Director Review Now'}
+          </button>
+        </div>
+
+        {reviewError && (
+          <div className="rounded-lg border border-rose-900/60 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">
+            {reviewError}
+          </div>
+        )}
+
+        {reviewResult && (
+          <div className="space-y-2 rounded-lg border border-sky-900/60 bg-slate-950/80 p-3.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-sky-300">Ratings Memo Generated</span>
+              <span className={reviewResult.webhookSent ? 'text-emerald-400' : 'text-amber-300'}>
+                {reviewResult.webhookSent
+                  ? `Discord webhook delivered (HTTP ${reviewResult.webhookStatus ?? 204})`
+                  : reviewResult.webhookError || 'Webhook not sent'}
+              </span>
+            </div>
+            <p className="whitespace-pre-line text-slate-200">{reviewResult.memo}</p>
+            {reviewResult.draft && onOpenDirector && (
+              <button
+                type="button"
+                onClick={onOpenDirector}
+                className="inline-flex items-center gap-1 text-sky-400 hover:underline pt-1"
+              >
+                Review Pending Draft #{reviewResult.draft.id} in Channels
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Hardware Acceleration */}

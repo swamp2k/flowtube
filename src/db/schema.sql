@@ -23,7 +23,11 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('llm_provider', 'disabled'), -- 'disabled' | 'openai' | 'anthropic' | 'gemini'
     ('llm_api_key', ''),
     ('llm_base_url', ''),
-    ('llm_model', '');
+    ('llm_model', ''),
+    ('director_review_enabled', 'false'),
+    ('discord_webhook_url', ''),
+    ('flowtube_public_url', ''),
+    ('director_last_review_at', '');
 
 -- Imported YouTube subscriptions (polled via free RSS feeds)
 CREATE TABLE IF NOT EXISTS youtube_sources (

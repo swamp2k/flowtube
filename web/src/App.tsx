@@ -7,8 +7,20 @@ import { SettingsView } from './components/SettingsView';
 
 type Tab = 'status' | 'channels' | 'sources' | 'settings';
 
+function resolveInitialTab(): Tab {
+  const params = new URLSearchParams(window.location.search);
+  const qTab = params.get('tab');
+  if (qTab === 'status' || qTab === 'channels' || qTab === 'sources' || qTab === 'settings') {
+    return qTab;
+  }
+  if (params.get('director') === '1' || params.get('draft')) {
+    return 'channels';
+  }
+  return 'status';
+}
+
 export function App() {
-  const [tab, setTab] = useState<Tab>('status');
+  const [tab, setTab] = useState<Tab>(resolveInitialTab);
 
   const navItems: Array<{ id: Tab; label: string; icon: typeof Tv }> = [
     { id: 'status', label: 'Status', icon: Radio },
@@ -58,7 +70,7 @@ export function App() {
         {tab === 'status' && <StatusView />}
         {tab === 'channels' && <ChannelsView />}
         {tab === 'sources' && <SourcesView />}
-        {tab === 'settings' && <SettingsView />}
+        {tab === 'settings' && <SettingsView onOpenDirector={() => setTab('channels')} />}
       </main>
     </div>
   );

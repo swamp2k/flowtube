@@ -20,6 +20,10 @@ export interface AppSettings {
   llm_api_key: string;
   llm_base_url: string;
   llm_model: string;
+  director_review_enabled: boolean;
+  discord_webhook_url: string;
+  flowtube_public_url: string;
+  director_last_review_at: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -38,6 +42,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   llm_api_key: '',
   llm_base_url: '',
   llm_model: '',
+  director_review_enabled: false,
+  discord_webhook_url: '',
+  flowtube_public_url: '',
+  director_last_review_at: '',
 };
 
 export function getSettings(db: DB): AppSettings {
@@ -95,6 +103,17 @@ export function getSettings(db: DB): AppSettings {
     llm_api_key: map.get('llm_api_key') || envApiKey,
     llm_base_url: (map.get('llm_base_url') || process.env.LLM_BASE_URL || '').replace(/\/+$/, ''),
     llm_model: map.get('llm_model') || process.env.LLM_MODEL || '',
+    director_review_enabled: (map.get('director_review_enabled') ?? 'false') === 'true',
+    discord_webhook_url: (map.get('discord_webhook_url') || process.env.DISCORD_WEBHOOK_URL || '').trim(),
+    flowtube_public_url: (
+      map.get('flowtube_public_url') ||
+      process.env.FLOWTUBE_PUBLIC_URL ||
+      process.env.HOST_URL ||
+      ''
+    )
+      .trim()
+      .replace(/\/+$/, ''),
+    director_last_review_at: map.get('director_last_review_at') ?? '',
   };
 }
 
@@ -110,9 +129,11 @@ export function updateSettings(db: DB, patch: Partial<AppSettings>): AppSettings
       if (!(k in DEFAULT_SETTINGS)) continue;
       const strVal = typeof v === 'boolean' ? String(v) : String(v);
       const normalized =
-        k === 'jellyfin_url' || k === 'plex_url' || k === 'llm_base_url'
-          ? strVal.replace(/\/+$/, '')
-          : strVal;
+        k === 'jellyfin_url' || k === 'plex_url' || k === 'llm_base_url' || k === 'flowtube_public_url'
+          ? strVal.trim().replace(/\/+$/, '')
+          : k === 'discord_webhook_url'
+            ? strVal.trim()
+            : strVal;
       upsert.run(k, normalized);
     }
   });

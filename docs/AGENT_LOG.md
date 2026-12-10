@@ -60,3 +60,12 @@
   - **Part A fixes:** Gated `epg_title` behind `channel.rewrite_titles` in `src/services/scheduler.ts`; added configurable `maxTokens` in `src/services/llm.ts`; short-circuited `isYoutubeShort` for `durationSec > 180` and computed source hygiene strictly from playable `videos` rows in `src/services/youtube.ts`; snapshotted/cleared `viewers` before `end()` in `src/services/streamer.ts` to prevent double `tune_events`; fixed `LLM_PROVIDER` & provider-specific API key env fallbacks in `src/services/settings.ts`; removed hardcoded `/tmp` write from `tests/milestone2.test.ts`.
   - **Milestone 3:** Added `director_drafts` table (`src/db/schema.sql`, `src/db/index.ts`); built subscription enrichment, 1990s cable-director prompt, strict JSON sanitizer, draft storage, transactional apply, and discard in `src/services/director.ts`; exposed `/api/director/{propose,drafts,drafts/:id/apply,drafts/:id/discard}` in `src/routes/api.ts`; built editable `DirectorPanel` UI in `web/src/components/DirectorPanel.tsx` wired into `ChannelsView.tsx`.
   - Added `tests/milestone3.test.ts` verifying all Part A fixes and Milestone 3 draft/review/apply/discard invariants.
+
+## 2026-12-10 — Milestone 4: 14-Day Director Ratings Memo via Discord Webhook
+- **Agent:** Gemini 4 Neon (High)
+- **Summary of changes:**
+  - Added `director_review_enabled`, `discord_webhook_url`, `flowtube_public_url`, and `director_last_review_at` settings (`src/db/schema.sql`, `src/services/settings.ts`) with `DISCORD_WEBHOOK_URL` and `FLOWTUBE_PUBLIC_URL` env fallbacks.
+  - Built 14-day viewing & upload-starvation aggregator (`aggregateRatingsStats`), Director Ratings Memo LLM prompt, plain HTTP Discord webhook sender (`sendDiscordWebhook`), and persistent 14-day due check (`isRatingsReviewDue`) in `src/services/ratingsReview.ts`.
+  - Exposed `POST /api/director/review` in `src/routes/api.ts` and wired an hourly persistent 14-day check in `src/index.ts`.
+  - Added Settings UI section (enable toggle, Discord Webhook URL, FlowTube Public URL, **"Run Director Review Now"** button) in `web/src/components/SettingsView.tsx` and query-param deep-linking (`/?tab=channels&director=1&draft=<id>`) in `App.tsx` + `DirectorPanel.tsx`.
+  - Added `tests/milestone4.test.ts` verifying 14-day aggregation (<15s flip exclusion + skip ranking + upload starvation), Discord webhook POST payload, pending `ratings_review` draft creation without modifying live M3U/XMLTV, and 14-day schedule gating.

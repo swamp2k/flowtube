@@ -12,6 +12,7 @@ import { registerTunerRoutes } from './routes/tuner.js';
 import { registerApiRoutes } from './routes/api.js';
 import { pollAllSources } from './services/youtube.js';
 import { rebuildAllSchedules } from './services/scheduler.js';
+import { isRatingsReviewDue, runDirectorRatingsReview } from './services/ratingsReview.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -94,8 +95,22 @@ async function main(): Promise<void> {
     }
   }, pollMs);
 
+  // Hourly check for the 14-day Director Ratings Memo (persists director_last_review_at in SQLite)
+  const reviewCheckTimer = setInterval(async () => {
+    try {
+      if (!isRatingsReviewDue(db)) return;
+      const reviewRes = await runDirectorRatingsReview(db, {
+        fallbackPublicUrl: config.hostUrl || `http://localhost:${config.port}`,
+      });
+      app.log.info({ ok: reviewRes.ok }, '14-day Director Ratings Review complete');
+    } catch (err) {
+      app.log.error(err, '14-day Director Ratings Review failed');
+    }
+  }, 60 * 60 * 1000);
+
   const shutdown = async () => {
     clearInterval(pollTimer);
+    clearInterval(reviewCheckTimer);
     streamer.stopAll();
     await app.close();
     db.close();

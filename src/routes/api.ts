@@ -21,6 +21,7 @@ import {
   listDirectorDrafts,
   proposeInitialLineup,
 } from '../services/director.js';
+import { runDirectorRatingsReview } from '../services/ratingsReview.js';
 import {
   listJellyfinGenres,
   listJellyfinLibraries,
@@ -280,6 +281,21 @@ export function registerApiRoutes(
     } catch (err) {
       return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
     }
+  });
+
+  // Manual trigger for the 14-day Director Ratings Memo + Discord webhook
+  app.post('/api/director/review', async (req, reply) => {
+    const proto = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host || '';
+    const fallbackPublicUrl = host ? `${proto}://${host}` : '';
+    const res = await runDirectorRatingsReview(db, { fallbackPublicUrl });
+    if (!res.ok) {
+      return reply.code(res.disabled ? 400 : 502).send({
+        error: res.error,
+        disabled: Boolean(res.disabled),
+      });
+    }
+    return reply.code(200).send(res);
   });
 
   // TV Channels

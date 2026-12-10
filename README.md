@@ -156,6 +156,9 @@ Open the Web UI at `http://<unraid-ip>:8484`.
 - `GET / POST / PATCH / DELETE /api/sources` — search YouTube channels (`/api/sources/search`), quick-add (`/api/sources`), import Quick-Grab JSON / Smart URLs / Takeout CSV (`/api/sources/import`), and poll RSS feeds (`/api/sources/poll`)
 - `GET / POST / PUT / DELETE /api/channels` — manage TV channels, assigned sources, post-prime-time config, and per-channel dayparts (`/api/channels/:id/dayparts`)
 - `POST /api/schedule/rebuild` — trigger immediate 24h EPG schedule generation
+- `POST /api/titles/rewrite` — batch-rewrite pending clickbait titles for opt-in channels (`rewrite_titles = 1`)
+- `POST /api/director/propose`, `GET /api/director/drafts`, `POST /api/director/drafts/:id/{apply,discard}` — AI TV Director draft-and-review workflow (never auto-publishes)
+- `POST /api/director/review` — manually trigger the 14-day Director Ratings Memo & Discord webhook
 - `POST / GET /api/plex/*` & `/api/jellyfin/*` — test connections and list libraries, genres, and playlists
 
 ---
@@ -172,6 +175,12 @@ Open the Web UI at `http://<unraid-ip>:8484`.
 | `POLL_INTERVAL_MINUTES` | `60` | Background YouTube RSS poll & rolling EPG refresh interval |
 | `SCHEDULE_HORIZON_HOURS` | `26` | How many hours ahead to generate EPG slots |
 | `TUNER_COUNT` | `8` | Advertised HDHomeRun tuner count for Plex |
+| `LLM_PROVIDER` | `disabled` | Optional AI provider (`openai`, `anthropic`, `gemini`, or `disabled`) |
+| `LLM_API_KEY` | *(unset)* | API key for the configured LLM provider (or provider-specific `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`) |
+| `LLM_BASE_URL` | *(provider default)* | Optional custom base URL (e.g., Ollama, OpenRouter) |
+| `LLM_MODEL` | *(provider default)* | Optional model override |
+| `DISCORD_WEBHOOK_URL` | *(unset)* | Plain Discord webhook URL for 14-day Director Ratings Memos |
+| `FLOWTUBE_PUBLIC_URL` | *(auto-detected / `HOST_URL`)* | Public FlowTube URL used for direct review links in Discord memos |
 
 ---
 

@@ -25,6 +25,10 @@ export interface AppSettings {
   llm_api_key: string;
   llm_base_url: string;
   llm_model: string;
+  director_review_enabled: boolean;
+  discord_webhook_url: string;
+  flowtube_public_url: string;
+  director_last_review_at: string;
 }
 
 export interface YoutubeSource {
@@ -69,6 +73,16 @@ export interface DirectorDraft {
   channels: DirectorProposedChannel[];
   created_at: string;
   applied_at: string | null;
+}
+
+export interface RatingsReviewResponse {
+  ok: true;
+  memo: string;
+  draft: DirectorDraft | null;
+  reviewUrl: string;
+  webhookSent: boolean;
+  webhookStatus?: number;
+  webhookError?: string;
 }
 
 export interface Daypart {

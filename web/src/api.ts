@@ -2,6 +2,7 @@ import type {
   AppSettings,
   DirectorDraft,
   DirectorProposedChannel,
+  RatingsReviewResponse,
   StatusResponse,
   TvChannel,
   YoutubeChannelSearchResult,
@@ -108,6 +109,11 @@ export const api = {
     ),
   discardDirectorDraft: (id: number) =>
     request<{ draft: DirectorDraft }>(`/api/director/drafts/${id}/discard`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  runDirectorReviewNow: () =>
+    request<RatingsReviewResponse>('/api/director/review', {
       method: 'POST',
       body: JSON.stringify({}),
     }),

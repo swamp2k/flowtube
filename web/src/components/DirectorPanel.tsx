@@ -23,9 +23,16 @@ export function DirectorPanel({ sources, onApplied }: DirectorPanelProps) {
     try {
       const [settings, draftData] = await Promise.all([api.getSettings(), api.getDirectorDrafts()]);
       setLlmEnabled(settings.llm_provider !== 'disabled');
-      if (draftData.latestPending) {
-        setDraft(draftData.latestPending);
-        setEditedChannels(draftData.latestPending.channels);
+      const params = new URLSearchParams(window.location.search);
+      const requestedId = Number(params.get('draft'));
+      const matched =
+        Number.isInteger(requestedId) && requestedId > 0
+          ? draftData.drafts.find((d) => d.id === requestedId && d.status === 'pending')
+          : null;
+      const target = matched ?? draftData.latestPending;
+      if (target) {
+        setDraft(target);
+        setEditedChannels(target.channels);
         setOpen(true);
       } else {
         setDraft(null);
@@ -141,7 +148,7 @@ export function DirectorPanel({ sources, onApplied }: DirectorPanelProps) {
               <h3 className="text-sm font-semibold text-slate-100">AI TV Director</h3>
               {draft && (
                 <span className="rounded-full bg-amber-950/80 px-2 py-0.5 text-[11px] font-medium text-amber-300 ring-1 ring-amber-700/60">
-                  Pending Draft #{draft.id}
+                  {draft.kind === 'ratings_review' ? 'Ratings Review' : 'Pending'} Draft #{draft.id}
                 </span>
               )}
             </div>
@@ -194,7 +201,7 @@ export function DirectorPanel({ sources, onApplied }: DirectorPanelProps) {
           {draft.director_memo && (
             <div className="rounded-lg border border-sky-900/60 bg-sky-950/30 p-3.5">
               <div className="text-[11px] font-semibold uppercase tracking-wide text-sky-400">
-                Director&apos;s Pitch Memo
+                {draft.kind === 'ratings_review' ? '14-Day Ratings Memo' : "Director's Pitch Memo"}
               </div>
               <p className="mt-1 text-sm text-slate-200 whitespace-pre-line">{draft.director_memo}</p>
             </div>
