@@ -758,3 +758,89 @@ export async function pollAllSources(
 
   return { polled, added, skippedShorts, skippedDormant, titlesRewritten, errors };
 }
+
+export interface PruneShortsResult {
+  scanned: number;
+  pruned: number;
+  affectedSources: number;
+  prunedVideoIds: string[];
+}
+
+/**
+ * Scan existing cached `videos` rows for legacy YouTube Shorts that were ingested before
+ * Shorts filtering was added, delete them from `videos` and future `schedule_slots`, and
+ * recompute source hygiene metrics.
+ */
+export async function pruneLegacyShorts(
+  db: DB,
+  options: {
+    verifyBorderline?: boolean;
+    fetchFn?: typeof fetch;
+    now?: Date;
+  } = {},
+): Promise<PruneShortsResult> {
+  const now = options.now ?? new Date();
+  const fetchFn = options.fetchFn ?? fetch;
+  const verifyBorderline = options.verifyBorderline ?? true;
+
+  const candidates = db
+    .prepare(
+      `SELECT yt_video_id, youtube_source_id, title, description, duration_sec
+       FROM videos
+       WHERE duration_sec <= 180`,
+    )
+    .all() as Array<{
+    yt_video_id: string;
+    youtube_source_id: number;
+    title: string;
+    description: string | null;
+    duration_sec: number;
+  }>;
+
+  const toDelete: Array<{ yt_video_id: string; youtube_source_id: number }> = [];
+
+  for (const row of candidates) {
+    const hasShortTag = /#shorts?\b/i.test(`${row.title} ${row.description ?? ''}`);
+    if (row.duration_sec <= 65 || hasShortTag) {
+      toDelete.push({ yt_video_id: row.yt_video_id, youtube_source_id: row.youtube_source_id });
+      continue;
+    }
+
+    if (verifyBorderline) {
+      const confirmed = await isYoutubeShort(row.yt_video_id, row.duration_sec, row.title, fetchFn);
+      if (confirmed) {
+        toDelete.push({ yt_video_id: row.yt_video_id, youtube_source_id: row.youtube_source_id });
+      }
+    }
+  }
+
+  const affectedSourceIds = new Set<number>();
+  if (toDelete.length > 0) {
+    const deleteVideoStmt = db.prepare('DELETE FROM videos WHERE yt_video_id = ?');
+    const deleteFutureSlotStmt = db.prepare(
+      `DELETE FROM schedule_slots
+       WHERE item_type = 'youtube' AND external_id = ? AND end_time > ?`,
+    );
+    const nowIso = now.toISOString();
+
+    const tx = db.transaction(() => {
+      for (const item of toDelete) {
+        deleteVideoStmt.run(item.yt_video_id);
+        deleteFutureSlotStmt.run(item.yt_video_id, nowIso);
+        affectedSourceIds.add(item.youtube_source_id);
+      }
+    });
+    tx();
+
+    for (const sid of affectedSourceIds) {
+      updateSourceHygieneMetrics(db, sid, now);
+    }
+  }
+
+  return {
+    scanned: candidates.length,
+    pruned: toDelete.length,
+    affectedSources: affectedSourceIds.size,
+    prunedVideoIds: toDelete.map((d) => d.yt_video_id),
+  };
+}

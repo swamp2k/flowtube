@@ -18,6 +18,8 @@ export interface YoutubeSourceRow {
   is_dormant: number;
 }
 
+export type ChannelMode = 'youtube' | 'plex_247' | 'jellyfin_247' | 'youtube_live';
+
 export interface TvChannelRow {
   id: number;
   channel_number: number;
@@ -39,6 +41,8 @@ export interface TvChannelRow {
   repeat_cooldown_hours: number;
   broadcast_start_hour: string | null;
   broadcast_end_hour: string | null;
+  channel_mode: ChannelMode;
+  channel_mode_config: string;
 }
 
 export interface DaypartRow {
@@ -70,7 +74,7 @@ export interface VideoRow {
 export interface ScheduleSlotRow {
   id: number;
   tv_channel_id: number;
-  item_type: 'youtube' | 'jellyfin_movie' | 'plex_movie' | 'maintenance';
+  item_type: 'youtube' | 'youtube_live' | 'jellyfin_movie' | 'plex_movie' | 'maintenance';
   external_id: string;
   title: string;
   description: string | null;
@@ -124,6 +128,8 @@ function runMigrations(db: DB): void {
   ensureColumn(db, 'tv_channels', 'repeat_cooldown_hours', 'INTEGER DEFAULT 24');
   ensureColumn(db, 'tv_channels', 'broadcast_start_hour', 'TEXT');
   ensureColumn(db, 'tv_channels', 'broadcast_end_hour', 'TEXT');
+  ensureColumn(db, 'tv_channels', 'channel_mode', "TEXT DEFAULT 'youtube'");
+  ensureColumn(db, 'tv_channels', 'channel_mode_config', "TEXT DEFAULT '{}'");
 
   // videos epg_title (keep `title` as the immutable original YouTube title)
   ensureColumn(db, 'videos', 'epg_title', 'TEXT');

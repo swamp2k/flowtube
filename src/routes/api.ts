@@ -11,6 +11,7 @@ import {
   parseTakeoutCsv,
   pollAllSources,
   pollSource,
+  pruneLegacyShorts,
   resolveChannelInput,
   searchYoutubeChannels,
   upsertSources,
@@ -243,14 +244,28 @@ export function registerApiRoutes(
     return { ...res, titlesRewritten };
   });
 
+  // Prune legacy YouTube Shorts from cached videos + rebuild future EPG
+  app.post<{ Body?: { verifyBorderline?: boolean } }>('/api/sources/prune-shorts', async (req) => {
+    const prune = await pruneLegacyShorts(db, {
+      verifyBorderline: req.body?.verifyBorderline ?? true,
+    });
+    const schedule =
+      prune.pruned > 0
+        ? await rebuildAllSchedules(db, { preserveCurrentSlot: true })
+        : { channelsScheduled: 0, slotsCreated: 0 };
+    return { ...prune, schedule };
+  });
+
   // Batch-rewrite pending titles for channels with rewrite_titles enabled
   app.post('/api/titles/rewrite', async () => {
     return await rewritePendingTitles(db);
   });
 
   // AI TV Director (draft-only — never auto-publishes to live lineup)
-  app.post('/api/director/propose', async (_req, reply) => {
-    const res = await proposeInitialLineup(db);
+  app.post<{ Body?: { targetChannels?: number } }>('/api/director/propose', async (req, reply) => {
+    const res = await proposeInitialLineup(db, {
+      targetChannels: req.body?.targetChannels,
+    });
     if (!res.ok) {
       return reply.code(res.disabled ? 400 : 502).send({
         error: res.error,
@@ -336,6 +351,8 @@ export function registerApiRoutes(
       channel_number: number;
       name: string;
       logo_url?: string | null;
+      channel_mode?: TvChannelRow['channel_mode'];
+      channel_mode_config?: Record<string, unknown>;
       post_prime_source?: TvChannelRow['post_prime_source'];
       post_prime_config?: Record<string, unknown>;
       post_prime_start?: string;
@@ -358,13 +375,15 @@ export function registerApiRoutes(
       const info = db
         .prepare(
           `INSERT INTO tv_channels
-            (channel_number, name, logo_url, post_prime_source, post_prime_config, post_prime_start, allow_movie_overrun, enabled, rewrite_titles, loop_pool, repeat_cooldown_hours, broadcast_start_hour, broadcast_end_hour)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (channel_number, name, logo_url, channel_mode, channel_mode_config, post_prime_source, post_prime_config, post_prime_start, allow_movie_overrun, enabled, rewrite_titles, loop_pool, repeat_cooldown_hours, broadcast_start_hour, broadcast_end_hour)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           Number(b.channel_number),
           b.name.trim(),
           b.logo_url?.trim() || null,
+          b.channel_mode ?? 'youtube',
+          JSON.stringify(b.channel_mode_config ?? {}),
           b.post_prime_source ?? 'off',
           JSON.stringify(b.post_prime_config ?? {}),
           b.post_prime_start ?? '22:30',
@@ -398,6 +417,8 @@ export function registerApiRoutes(
       channel_number?: number;
       name?: string;
       logo_url?: string | null;
+      channel_mode?: TvChannelRow['channel_mode'];
+      channel_mode_config?: Record<string, unknown>;
       post_prime_source?: TvChannelRow['post_prime_source'];
       post_prime_config?: Record<string, unknown>;
       post_prime_start?: string;
@@ -421,8 +442,8 @@ export function registerApiRoutes(
     const tx = db.transaction(() => {
       db.prepare(
         `UPDATE tv_channels
-         SET channel_number = ?, name = ?, logo_url = ?, post_prime_source = ?,
-             post_prime_config = ?, post_prime_start = ?, allow_movie_overrun = ?, enabled = ?,
+         SET channel_number = ?, name = ?, logo_url = ?, channel_mode = ?, channel_mode_config = ?,
+             post_prime_source = ?, post_prime_config = ?, post_prime_start = ?, allow_movie_overrun = ?, enabled = ?,
              rewrite_titles = ?, loop_pool = ?, repeat_cooldown_hours = ?,
              broadcast_start_hour = ?, broadcast_end_hour = ?
          WHERE id = ?`,
@@ -430,6 +451,10 @@ export function registerApiRoutes(
         b.channel_number !== undefined ? Number(b.channel_number) : existing.channel_number,
         b.name !== undefined ? b.name.trim() : existing.name,
         b.logo_url !== undefined ? (b.logo_url?.trim() || null) : existing.logo_url,
+        b.channel_mode ?? existing.channel_mode ?? 'youtube',
+        b.channel_mode_config !== undefined
+          ? JSON.stringify(b.channel_mode_config)
+          : existing.channel_mode_config ?? '{}',
         b.post_prime_source ?? existing.post_prime_source,
         b.post_prime_config !== undefined ? JSON.stringify(b.post_prime_config) : existing.post_prime_config,
         b.post_prime_start ?? existing.post_prime_start,
@@ -593,6 +618,52 @@ export function registerApiRoutes(
       )
       .all(channelId);
     return slots;
+  });
+
+  // Lightweight JSON EPG Guide for the built-in /watch Surf Player
+  app.get('/api/epg/guide', async () => {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const channels = db
+      .prepare('SELECT * FROM tv_channels WHERE enabled = 1 ORDER BY channel_number ASC')
+      .all() as TvChannelRow[];
+
+    const upcomingStmt = db.prepare(
+      `SELECT * FROM schedule_slots
+       WHERE tv_channel_id = ? AND start_time >= ?
+       ORDER BY start_time ASC LIMIT 4`,
+    );
+
+    return {
+      now: nowIso,
+      channels: channels.map((ch) => {
+        const currentSlot = getCurrentSlot(db, ch.id, now);
+        const upcomingSlots = upcomingStmt.all(
+          ch.id,
+          currentSlot ? currentSlot.end_time : nowIso,
+        ) as ScheduleSlotRow[];
+        const nextSlot = upcomingSlots[0] ?? null;
+        const logoUrl = ch.logo_url?.trim() || `/art/channel/${ch.id}.png`;
+        return {
+          channel: ch,
+          logoUrl,
+          streamUrl: `/stream/${ch.id}`,
+          currentSlot,
+          nextSlot,
+          upcomingSlots,
+        };
+      }),
+    };
+  });
+
+  // Pre-warm adjacent channels (Ch-1 & Ch+1) for fast zapping
+  app.post<{ Params: { channelId: string } }>('/api/stream/:channelId/prewarm', async (req) => {
+    const channelId = Number(req.params.channelId);
+    if (!Number.isInteger(channelId) || channelId <= 0) {
+      return { ok: false, warmed: [] };
+    }
+    const warmed = await streamer.prewarmAdjacentChannels(channelId);
+    return { ok: true, warmed };
   });
 
   // Jellyfin helper endpoints for Settings & Post-Prime-Time Picker

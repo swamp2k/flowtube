@@ -47,18 +47,29 @@ export interface DirectorDraftView {
 
 const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-const DIRECTOR_SYSTEM_PROMPT = `You are a seasoned 1990s cable television program director designing a crisp, watchable linear TV dial from a viewer's YouTube subscriptions.
+function buildDirectorSystemPrompt(
+  targetYoutubeChannels: number,
+  reservedNumbers: number[],
+): string {
+  const minTarget = Math.max(6, targetYoutubeChannels - 3);
+  const maxTarget = Math.min(50, targetYoutubeChannels + 3);
+  const reservedNote =
+    reservedNumbers.length > 0
+      ? `\n6. Reserved channel numbers already used by 24/7 Plex/Jellyfin/Live channels (DO NOT reuse these numbers): [${reservedNumbers.join(', ')}].`
+      : '';
+
+  return `You are a seasoned 1990s cable television program director designing a crisp, watchable linear TV dial from a viewer's YouTube subscriptions.
 
 Programming Philosophy & Rules:
-1. Sort by ENERGY, PACING, and MOOD — NOT just generic topic buckets. For example, split glossy/fast-paced tech entertainment from slower workbench/deep-dive hardware channels when airtime supports it.
-2. Respect airtime floors so regular channels don't starve (aim for ~8–16 cohesive networks total depending on subscription count).
+1. Sort by ENERGY, PACING, and MOOD — NOT just generic topic buckets. For example, split glossy/fast-paced tech entertainment from slower workbench/deep-dive hardware, AI/coding, or retro computing channels when airtime supports it.
+2. Aim for ${minTarget}–${maxTarget} cohesive YouTube networks (target ~${targetYoutubeChannels}) so the dial feels like a full classic cable lineup with rich channel-surfing variety. Give each network a tight, distinct identity (typically 5–14 creators per channel when subscription count allows) rather than huge catch-all buckets.
 3. Explicit viewer rules you MUST follow:
    - Include a dedicated **Comedy** channel (when comedy/humor subs exist) with "loop_pool": true and "repeat_cooldown_hours" between 48 and 72 so a smaller backlog cycles cleanly without back-to-back repeats.
    - Do **NOT** create an MTV2 or music-video-only channel.
    - Include a dedicated **Talkshow** channel for long-form podcasts/VODs (e.g. WAN Show, multi-hour discussions), even if it only has 1–3 contributors, configured with "loop_pool": false and an evening/late-night broadcast window ("broadcast_start_hour": "20:00", "broadcast_end_hour": "02:00").
-   - Route dormant subscriptions ("is_dormant": true) or oddball/uncategorized creators cleanly to a fallback channel (Channel 999, e.g. "Public Access") rather than polluting prime channels.
+   - Route ONLY truly dormant subscriptions ("is_dormant": true) or uncategorizable oddballs to a fallback channel (Channel 999, e.g. "Public Access"). Do NOT dump dozens of active creators into Channel 999 — give active themes their own dedicated cable networks.
 4. Set "rewrite_titles": true ONLY for channels with clickbaity/sensational YouTube titles (e.g. fast tech, gaming hype, viral commentary), and false for calm/documentary/workbench/comedy/talkshow channels where original titles are already clean.
-5. Assign every provided "source_id" to at least one channel, and ONLY use "source_id" integers from the provided list.
+5. Assign every provided "source_id" to at least one channel, and ONLY use "source_id" integers from the provided list.${reservedNote}
 
 Output STRICT valid JSON matching this exact schema (no markdown, no extra commentary):
 {
@@ -78,6 +89,7 @@ Output STRICT valid JSON matching this exact schema (no markdown, no extra comme
     }
   ]
 }`;
+}
 
 /**
  * Collect lightweight context per enabled subscription from SQLite:
@@ -216,7 +228,7 @@ function toDraftView(row: DirectorDraftRow): DirectorDraftView {
  */
 export async function proposeInitialLineup(
   db: DB,
-  options: { fetchFn?: typeof fetch; timeoutMs?: number } = {},
+  options: { fetchFn?: typeof fetch; timeoutMs?: number; targetChannels?: number } = {},
 ): Promise<
   | { ok: true; draft: DirectorDraftView; enrichment: { totalEnabled: number; polledCount: number } }
   | { ok: false; error: string; disabled?: boolean }
@@ -229,6 +241,20 @@ export async function proposeInitialLineup(
     };
   }
 
+  // Reserve existing 24/7 Plex, Jellyfin, and Live YouTube channel numbers
+  const nonYoutubeRows = db
+    .prepare("SELECT channel_number FROM tv_channels WHERE channel_mode IS NOT NULL AND channel_mode != 'youtube' ORDER BY channel_number ASC")
+    .all() as Array<{ channel_number: number }>;
+  const reservedNumbers = nonYoutubeRows.map((r) => r.channel_number);
+
+  const smartDefault =
+    enrichment.totalEnabled >= 150 ? 35 : enrichment.totalEnabled >= 80 ? 24 : 14;
+  const requestedTotal =
+    options.targetChannels !== undefined && Number.isFinite(Number(options.targetChannels))
+      ? Math.max(8, Math.min(50, Math.round(Number(options.targetChannels))))
+      : smartDefault;
+  const targetYoutubeChannels = Math.max(8, requestedTotal - reservedNumbers.length);
+
   // Compact representation for large libraries (>100 subs) so the Director responds quickly
   const maxTitlesPerSub = enrichment.totalEnabled > 100 ? 3 : 5;
   const compactSubs = enrichment.subscriptions.map((s) => ({
@@ -239,15 +265,15 @@ export async function proposeInitialLineup(
     dormant: s.is_dormant,
     titles: s.last_5_titles.slice(0, maxTitlesPerSub).map((t) => t.slice(0, 90)),
   }));
-  const userPrompt = `Here are the viewer's ${enrichment.totalEnabled} enabled YouTube subscriptions (${enrichment.polledCount} have been polled for recent videos so far). Each object has "id" (use as source_id), "name", "up_mo" (uploads/month), "avg_s" (avg duration sec), "dormant", and recent "titles". Design the cable TV lineup as strict JSON:\n\n${JSON.stringify(compactSubs)}`;
+  const userPrompt = `Here are the viewer's ${enrichment.totalEnabled} enabled YouTube subscriptions (${enrichment.polledCount} have been polled for recent videos so far). Each object has "id" (use as source_id), "name", "up_mo" (uploads/month), "avg_s" (avg duration sec), "dormant", and recent "titles". Design a ~${targetYoutubeChannels}-channel cable TV lineup as strict JSON:\n\n${JSON.stringify(compactSubs)}`;
 
   const llmRes = await callLlmJson<Record<string, unknown>>(
     db,
     {
-      systemPrompt: DIRECTOR_SYSTEM_PROMPT,
+      systemPrompt: buildDirectorSystemPrompt(targetYoutubeChannels, reservedNumbers),
       userPrompt,
-      maxTokens: 8192,
-      timeoutMs: options.timeoutMs ?? 45_000,
+      maxTokens: 16384,
+      timeoutMs: options.timeoutMs ?? 90_000,
       temperature: 0.4,
     },
     options.fetchFn ?? fetch,
@@ -327,21 +353,42 @@ export async function applyDirectorDraft(
 
   const tx = db.transaction(() => {
     const existingRows = db
-      .prepare('SELECT id, channel_number FROM tv_channels')
-      .all() as Array<{ id: number; channel_number: number }>;
-    const existingByNumber = new Map(existingRows.map((r) => [r.channel_number, r.id]));
+      .prepare('SELECT id, channel_number, channel_mode FROM tv_channels')
+      .all() as Array<{ id: number; channel_number: number; channel_mode: string | null }>;
+
+    // Preserve non-YouTube 24/7 channels (Plex/Jellyfin/Live) untouched during Director apply
+    const preservedNonYoutube = existingRows.filter(
+      (r) => r.channel_mode && r.channel_mode !== 'youtube',
+    );
+    const reservedNumbers = new Set(preservedNonYoutube.map((r) => r.channel_number));
+
+    // Shift any proposed YouTube channel that collides with a preserved non-YouTube channel number
+    const usedNumbers = new Set<number>([...reservedNumbers]);
+    for (const ch of finalChannels) {
+      if (usedNumbers.has(ch.channel_number)) {
+        let nextNum = ch.channel_number + 1;
+        while (usedNumbers.has(nextNum)) nextNum++;
+        ch.channel_number = nextNum;
+      }
+      usedNumbers.add(ch.channel_number);
+    }
+
+    const existingYoutubeRows = existingRows.filter(
+      (r) => !r.channel_mode || r.channel_mode === 'youtube',
+    );
+    const existingByNumber = new Map(existingYoutubeRows.map((r) => [r.channel_number, r.id]));
     const retainedNumbers = new Set(finalChannels.map((c) => c.channel_number));
 
     const updateCh = db.prepare(
       `UPDATE tv_channels
        SET name = ?, rewrite_titles = ?, loop_pool = ?, repeat_cooldown_hours = ?,
-           broadcast_start_hour = ?, broadcast_end_hour = ?, enabled = 1
+           broadcast_start_hour = ?, broadcast_end_hour = ?, enabled = 1, channel_mode = 'youtube'
        WHERE id = ?`,
     );
     const insertCh = db.prepare(
       `INSERT INTO tv_channels
-        (channel_number, name, rewrite_titles, loop_pool, repeat_cooldown_hours, broadcast_start_hour, broadcast_end_hour, enabled)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+        (channel_number, name, rewrite_titles, loop_pool, repeat_cooldown_hours, broadcast_start_hour, broadcast_end_hour, enabled, channel_mode)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'youtube')`,
     );
     const clearMap = db.prepare('DELETE FROM channel_source_map WHERE tv_channel_id = ?');
     const insertMap = db.prepare(
@@ -383,9 +430,9 @@ export async function applyDirectorDraft(
       }
     }
 
-    // Remove only channels whose channel_number is no longer in the approved lineup
+    // Remove only YouTube channels whose channel_number is no longer in the approved lineup
     const deleteCh = db.prepare('DELETE FROM tv_channels WHERE id = ?');
-    for (const existing of existingRows) {
+    for (const existing of existingYoutubeRows) {
       if (!retainedNumbers.has(existing.channel_number)) {
         deleteCh.run(existing.id);
       }

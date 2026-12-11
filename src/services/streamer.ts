@@ -27,11 +27,101 @@ export interface ResolvedStreamSource {
 
 export interface StreamerDeps {
   resolveYoutubeUrl?: (videoId: string, quality?: StreamQuality) => Promise<ResolvedStreamSource>;
+  resolveYoutubeLiveUrl?: (target: string, quality?: StreamQuality) => Promise<ResolvedStreamSource>;
   resolvePlexUrl?: (ratingKey: string) => Promise<string | null>;
   gracePeriodMs?: number;
+  urlCacheTtlMs?: number;
   hwCapabilities?: HwCapabilities;
   fontPath?: string | null;
   logger?: { info: (msg: string) => void; warn: (msg: string) => void; error: (msg: string) => void };
+}
+
+export const DEFAULT_URL_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours (YT signed URLs live ~5-6h)
+
+interface CachedUrlEntry {
+  urls: string[];
+  expiresAt: number;
+}
+
+/**
+ * In-memory TTL cache + in-flight deduplicator for resolved YouTube stream URLs.
+ * Eliminates the ~2s cold `yt-dlp` lookup when zapping to a pre-warmed channel.
+ */
+export class YoutubeUrlCache {
+  private readonly entries = new Map<string, CachedUrlEntry>();
+  private readonly inFlight = new Map<string, Promise<string[]>>();
+
+  constructor(private readonly ttlMs: number = DEFAULT_URL_CACHE_TTL_MS) {}
+
+  private makeKey(kind: 'vod' | 'live', id: string, quality: StreamQuality): string {
+    return `${kind}:${id}:${quality}`;
+  }
+
+  get(kind: 'vod' | 'live', id: string, quality: StreamQuality, nowMs: number = Date.now()): string[] | null {
+    const key = this.makeKey(kind, id, quality);
+    const hit = this.entries.get(key);
+    if (!hit) return null;
+    if (nowMs >= hit.expiresAt) {
+      this.entries.delete(key);
+      return null;
+    }
+    return hit.urls;
+  }
+
+  async getOrResolve(
+    kind: 'vod' | 'live',
+    id: string,
+    quality: StreamQuality,
+    resolver: () => Promise<ResolvedStreamSource>,
+    nowMs: number = Date.now(),
+  ): Promise<string[]> {
+    const cached = this.get(kind, id, quality, nowMs);
+    if (cached) return cached;
+
+    const key = this.makeKey(kind, id, quality);
+    const pending = this.inFlight.get(key);
+    if (pending) return pending;
+
+    const promise = (async () => {
+      try {
+        const resolved = await resolver();
+        if (resolved.urls.length > 0) {
+          // Live stream manifests expire faster (~25 min) than VOD signed URLs (~4h)
+          const effectiveTtl = kind === 'live' ? Math.min(this.ttlMs, 20 * 60 * 1000) : this.ttlMs;
+          this.entries.set(key, {
+            urls: resolved.urls,
+            expiresAt: Date.now() + effectiveTtl,
+          });
+        }
+        return resolved.urls;
+      } finally {
+        this.inFlight.delete(key);
+      }
+    })();
+
+    this.inFlight.set(key, promise);
+    return promise;
+  }
+
+  invalidate(kind: 'vod' | 'live', id: string, quality?: StreamQuality): void {
+    if (quality) {
+      this.entries.delete(this.makeKey(kind, id, quality));
+      return;
+    }
+    const prefix = `${kind}:${id}:`;
+    for (const key of this.entries.keys()) {
+      if (key.startsWith(prefix)) this.entries.delete(key);
+    }
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.inFlight.clear();
+  }
 }
 
 /**
@@ -215,6 +305,43 @@ export async function defaultResolveYoutubeUrl(
   return { urls };
 }
 
+/**
+ * Resolve a 24/7 YouTube Live stream URL (accepts either a video ID or full YouTube URL).
+ * Prefers combined HLS/live manifest at or below the configured resolution.
+ */
+export async function defaultResolveYoutubeLiveUrl(
+  target: string,
+  quality: StreamQuality = '720p',
+): Promise<ResolvedStreamSource> {
+  const spec = getStreamQualitySpec(quality);
+  const inputUrl = /^https?:\/\//i.test(target)
+    ? target
+    : `https://www.youtube.com/watch?v=${target}`;
+
+  const { stdout } = await execFileAsync(
+    'yt-dlp',
+    [
+      '--no-playlist',
+      '--no-warnings',
+      '-f',
+      `best[height<=${spec.height}]/best`,
+      '--get-url',
+      inputUrl,
+    ],
+    { timeout: 25000 },
+  );
+
+  const urls = stdout
+    .split(/\r?\n/)
+    .map((u) => u.trim())
+    .filter((u) => u.startsWith('http'));
+
+  if (urls.length === 0) {
+    throw new Error(`yt-dlp returned no live stream URL for ${target}`);
+  }
+  return { urls: [urls[0]] };
+}
+
 function buildCombinedVf(baseParts: string[], hwAccel: ActiveHwAccel): string {
   const parts = [...baseParts];
   if (hwAccel === 'vaapi') {
@@ -258,7 +385,7 @@ function buildCommonEncodeOutputArgs(params: {
           '-pix_fmt',
           'yuv420p',
           '-g',
-          '60',
+          '30',
         ]
       : hwAccel === 'vaapi'
         ? [
@@ -275,7 +402,7 @@ function buildCommonEncodeOutputArgs(params: {
             '-bufsize',
             spec.bufsize,
             '-g',
-            '60',
+            '30',
           ]
         : [
             '-vf',
@@ -297,7 +424,7 @@ function buildCommonEncodeOutputArgs(params: {
             '-pix_fmt',
             'yuv420p',
             '-g',
-            '60',
+            '30',
           ];
 
   const audioArgs = [
@@ -319,6 +446,8 @@ function buildCommonEncodeOutputArgs(params: {
     'mpegts',
     '-mpegts_flags',
     '+resend_headers',
+    '-muxpreload',
+    '0',
     '-muxdelay',
     '0',
     'pipe:1',
@@ -496,13 +625,16 @@ export function buildFfmpegArgs(params: {
   );
 
   const args: string[] = ['-hide_banner', '-loglevel', 'error', '-fflags', '+genpts', ...preInputArgs, '-re'];
+  const isLiveStream = slot.item_type === 'youtube_live';
   const seekStr = String(Math.max(0, Math.floor(seekOffsetSec)));
   const cudaDecodeArgs = hwAccel === 'nvenc' && hwDecode ? ['-hwaccel', 'cuda'] : [];
+  const fastProbeArgs = ['-probesize', '500000', '-analyzeduration', '500000'];
 
-  if (sourceUrls.length >= 2) {
+  if (!isLiveStream && sourceUrls.length >= 2) {
     // Separate video + audio URLs from yt-dlp (apply CUDA NVDEC only to the video input)
     args.push(
       ...cudaDecodeArgs,
+      ...fastProbeArgs,
       '-reconnect',
       '1',
       '-reconnect_streamed',
@@ -513,6 +645,7 @@ export function buildFfmpegArgs(params: {
       seekStr,
       '-i',
       sourceUrls[0],
+      ...fastProbeArgs,
       '-reconnect',
       '1',
       '-reconnect_streamed',
@@ -531,20 +664,20 @@ export function buildFfmpegArgs(params: {
   } else {
     args.push(
       ...cudaDecodeArgs,
+      ...fastProbeArgs,
       '-reconnect',
       '1',
       '-reconnect_streamed',
       '1',
       '-reconnect_delay_max',
       '5',
-      '-ss',
-      seekStr,
+      ...(isLiveStream ? [] : ['-ss', seekStr]),
       '-i',
       sourceUrls[0],
     );
   }
 
-  if (remainingSec > 0) {
+  if (!isLiveStream && remainingSec > 0) {
     args.push('-t', String(Math.ceil(remainingSec + 2)));
   }
 
@@ -593,7 +726,9 @@ class ChannelStreamSession {
   readonly channelId: number;
   private readonly db: DB;
   private readonly resolveYoutubeUrl: (videoId: string, quality?: StreamQuality) => Promise<ResolvedStreamSource>;
+  private readonly resolveYoutubeLiveUrl: (target: string, quality?: StreamQuality) => Promise<ResolvedStreamSource>;
   private readonly resolvePlexUrl: (ratingKey: string) => Promise<string | null>;
+  private readonly urlCache: YoutubeUrlCache;
   private readonly getActiveHwAccel: () => ActiveHwAccel;
   private readonly gracePeriodMs: number;
   private readonly fontPath?: string | null;
@@ -613,13 +748,16 @@ class ChannelStreamSession {
     channelId: number,
     db: DB,
     deps: StreamerDeps,
+    urlCache: YoutubeUrlCache,
     getActiveHwAccel: () => ActiveHwAccel,
     onEmpty: (channelId: number) => void,
   ) {
     this.channelId = channelId;
     this.db = db;
     this.resolveYoutubeUrl = deps.resolveYoutubeUrl ?? defaultResolveYoutubeUrl;
+    this.resolveYoutubeLiveUrl = deps.resolveYoutubeLiveUrl ?? defaultResolveYoutubeLiveUrl;
     this.resolvePlexUrl = deps.resolvePlexUrl ?? ((key) => resolvePlexStreamUrl(db, key));
+    this.urlCache = urlCache;
     this.getActiveHwAccel = getActiveHwAccel;
     this.gracePeriodMs = deps.gracePeriodMs ?? 5000;
     this.fontPath = deps.fontPath;
@@ -689,14 +827,28 @@ class ChannelStreamSession {
   private async resolveSlotUrls(slot: ScheduleSlotRow, quality: StreamQuality): Promise<string[]> {
     if (slot.item_type === 'youtube') {
       try {
-        const resolved = await this.resolveYoutubeUrl(slot.external_id, quality);
+        const urls = await this.urlCache.getOrResolve('vod', slot.external_id, quality, () =>
+          this.resolveYoutubeUrl(slot.external_id, quality),
+        );
         this.db
           .prepare('UPDATE videos SET last_aired_at = CURRENT_TIMESTAMP WHERE yt_video_id = ?')
           .run(slot.external_id);
-        return resolved.urls;
+        return urls;
       } catch (err) {
         this.logger.warn(
           `Channel ${this.channelId}: failed to resolve YouTube ${slot.external_id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return [];
+      }
+    }
+    if (slot.item_type === 'youtube_live') {
+      try {
+        return await this.urlCache.getOrResolve('live', slot.external_id, quality, () =>
+          this.resolveYoutubeLiveUrl(slot.external_id, quality),
+        );
+      } catch (err) {
+        this.logger.warn(
+          `Channel ${this.channelId}: failed to resolve YouTube Live ${slot.external_id}: ${err instanceof Error ? err.message : String(err)}`,
         );
         return [];
       }
@@ -901,11 +1053,16 @@ class ChannelStreamSession {
         isProgram,
         onQuickHwFailure: () => void this.playNextSegment(nextFallbackStage),
         onComplete: (code, signal) => {
-          // Insert a 5-second station ident bumper between consecutive real program segments
-          if (code === 0 && this.lastSegmentWasProgram && !this.lastSegmentWasBumper) {
+          // Insert a 5-second station ident bumper between consecutive real VOD program segments
+          if (
+            code === 0 &&
+            this.lastSegmentWasProgram &&
+            !this.lastSegmentWasBumper &&
+            slot?.item_type !== 'youtube_live'
+          ) {
             const lookahead = new Date(Date.now() + 5000);
             const upcoming = getCurrentSlot(this.db, this.channelId, lookahead);
-            if (upcoming && upcoming.item_type !== 'maintenance') {
+            if (upcoming && upcoming.item_type !== 'maintenance' && upcoming.item_type !== 'youtube_live') {
               this.playBumperSegment(upcoming);
               return;
             }
@@ -964,12 +1121,16 @@ class ChannelStreamSession {
 export class StreamManager {
   private sessions = new Map<number, ChannelStreamSession>();
   private hwCaps: HwCapabilities;
+  readonly urlCache: YoutubeUrlCache;
+  private prewarmTimer: NodeJS.Timeout | null = null;
+  private prewarmRunning = false;
 
   constructor(
     private readonly db: DB,
     private readonly deps: StreamerDeps = {},
   ) {
     this.hwCaps = deps.hwCapabilities ?? { nvenc: false, vaapi: false, gpuName: null };
+    this.urlCache = new YoutubeUrlCache(deps.urlCacheTtlMs);
   }
 
   async initHardware(): Promise<HwCapabilities> {
@@ -995,6 +1156,7 @@ export class StreamManager {
         channelId,
         this.db,
         this.deps,
+        this.urlCache,
         () => this.getHardwareInfo().active,
         (id) => {
           this.sessions.delete(id);
@@ -1003,6 +1165,110 @@ export class StreamManager {
       this.sessions.set(channelId, session);
     }
     session.addViewer(res);
+    // Warm adjacent channels (Ch-1 / Ch+1) in the background for snappy surfing
+    void this.prewarmAdjacentChannels(channelId);
+  }
+
+  /**
+   * Pre-resolve the currently airing YouTube/YouTube-Live slot for a single channel into `urlCache`.
+   */
+  async prewarmChannel(channelId: number, now: Date = new Date()): Promise<boolean> {
+    const slot = getCurrentSlot(this.db, channelId, now);
+    if (!slot || (slot.item_type !== 'youtube' && slot.item_type !== 'youtube_live')) {
+      return false;
+    }
+    const quality = getSettings(this.db).yt_stream_quality;
+    const kind = slot.item_type === 'youtube_live' ? 'live' : 'vod';
+    if (this.urlCache.get(kind, slot.external_id, quality, now.getTime())) {
+      return true;
+    }
+    const resolver =
+      kind === 'live'
+        ? this.deps.resolveYoutubeLiveUrl ?? defaultResolveYoutubeLiveUrl
+        : this.deps.resolveYoutubeUrl ?? defaultResolveYoutubeUrl;
+    try {
+      const urls = await this.urlCache.getOrResolve(kind, slot.external_id, quality, () =>
+        resolver(slot.external_id, quality),
+      );
+      return urls.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Pre-warm Ch-1 and Ch+1 (in channel_number order, wrapping around) around `channelId`.
+   */
+  async prewarmAdjacentChannels(channelId: number, now: Date = new Date()): Promise<number[]> {
+    const channels = this.db
+      .prepare('SELECT id FROM tv_channels WHERE enabled = 1 ORDER BY channel_number ASC')
+      .all() as Array<{ id: number }>;
+    if (channels.length <= 1) return [];
+    const idx = channels.findIndex((c) => c.id === channelId);
+    if (idx === -1) return [];
+
+    const prevId = channels[(idx - 1 + channels.length) % channels.length].id;
+    const nextId = channels[(idx + 1) % channels.length].id;
+    const targets = [...new Set([prevId, nextId].filter((id) => id !== channelId))];
+    await Promise.all(targets.map((id) => this.prewarmChannel(id, now)));
+    return targets;
+  }
+
+  /**
+   * Gently pre-warm the currently airing YouTube slot for all enabled channels
+   * (capped concurrency = 2) so cold channel zaps hit a warm URL cache.
+   */
+  async prewarmAllActiveSlots(options: { concurrency?: number; spacingMs?: number; now?: Date } = {}): Promise<number> {
+    if (this.prewarmRunning) return 0;
+    this.prewarmRunning = true;
+    const concurrency = Math.max(1, options.concurrency ?? 2);
+    const spacingMs = Math.max(0, options.spacingMs ?? 250);
+    const now = options.now ?? new Date();
+    let warmed = 0;
+
+    try {
+      const channels = this.db
+        .prepare('SELECT id FROM tv_channels WHERE enabled = 1 ORDER BY channel_number ASC')
+        .all() as Array<{ id: number }>;
+
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < channels.length) {
+          const ch = channels[cursor++];
+          const ok = await this.prewarmChannel(ch.id, now);
+          if (ok) warmed++;
+          if (spacingMs > 0 && cursor < channels.length) {
+            await new Promise((r) => setTimeout(r, spacingMs));
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(concurrency, channels.length) }, () => worker()));
+      return warmed;
+    } finally {
+      this.prewarmRunning = false;
+    }
+  }
+
+  startBackgroundPrewarmer(intervalMs = 90_000): void {
+    this.stopBackgroundPrewarmer();
+    // Initial gentle warm 5s after startup
+    const initialTimer = setTimeout(() => {
+      void this.prewarmAllActiveSlots({ concurrency: 2, spacingMs: 400 });
+    }, 5_000);
+    initialTimer.unref?.();
+
+    this.prewarmTimer = setInterval(() => {
+      void this.prewarmAllActiveSlots({ concurrency: 2, spacingMs: 400 });
+    }, Math.max(30_000, intervalMs));
+    this.prewarmTimer.unref?.();
+  }
+
+  stopBackgroundPrewarmer(): void {
+    if (this.prewarmTimer) {
+      clearInterval(this.prewarmTimer);
+      this.prewarmTimer = null;
+    }
   }
 
   getViewerCount(channelId: number): number {
@@ -1018,6 +1284,7 @@ export class StreamManager {
   }
 
   stopAll(): void {
+    this.stopBackgroundPrewarmer();
     for (const session of this.sessions.values()) {
       session.stop();
     }

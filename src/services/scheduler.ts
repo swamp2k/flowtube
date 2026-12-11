@@ -34,12 +34,47 @@ interface PostPrimeConfig {
   playlist_id?: string;
 }
 
+export interface ChannelModeConfig {
+  library_id?: string;
+  genre?: string;
+  playlist_id?: string;
+  media_type?: 'movie' | 'episode';
+  live_url?: string;
+  video_id?: string;
+  label?: string;
+  description?: string;
+}
+
 function parsePostPrimeConfig(raw: string): PostPrimeConfig {
   try {
     return JSON.parse(raw || '{}') as PostPrimeConfig;
   } catch {
     return {};
   }
+}
+
+export function parseChannelModeConfig(raw: string | null | undefined): ChannelModeConfig {
+  try {
+    return JSON.parse(raw || '{}') as ChannelModeConfig;
+  } catch {
+    return {};
+  }
+}
+
+export function extractYoutubeLiveTarget(cfg: ChannelModeConfig): { externalId: string; videoId: string | null } {
+  const raw = (cfg.video_id || cfg.live_url || '').trim();
+  if (!raw) return { externalId: '', videoId: null };
+  if (/^[\w-]{11}$/.test(raw)) {
+    return { externalId: raw, videoId: raw };
+  }
+  const m =
+    raw.match(/[?&]v=([\w-]{11})/) ||
+    raw.match(/youtu\.be\/([\w-]{11})/) ||
+    raw.match(/\/live\/([\w-]{11})/);
+  if (m?.[1]) {
+    return { externalId: m[1], videoId: m[1] };
+  }
+  return { externalId: raw, videoId: null };
 }
 
 /**
@@ -76,30 +111,65 @@ export async function rebuildChannelSchedule(
   const settings = getSettings(db);
   const horizonEnd = new Date(now.getTime() + horizonHours * 3600 * 1000);
 
-  // Load channel's dayparts and non-blocked videos from assigned enabled sources
-  const dayparts = db
-    .prepare('SELECT * FROM dayparts WHERE tv_channel_id = ? ORDER BY start_time ASC')
-    .all(channel.id) as DaypartRow[];
+  const channelMode = channel.channel_mode || 'youtube';
+  const modeCfg = parseChannelModeConfig(channel.channel_mode_config);
 
-  const allVideos = db
-    .prepare(
-      `SELECT v.*
-       FROM videos v
-       INNER JOIN channel_source_map csm ON csm.youtube_source_id = v.youtube_source_id
-       INNER JOIN youtube_sources ys ON ys.id = v.youtube_source_id
-       WHERE csm.tv_channel_id = ?
-         AND ys.enabled = 1
-         AND v.bouncer_status != 'blocked'
-       ORDER BY v.last_aired_at ASC NULLS FIRST, v.published_at DESC`,
-    )
-    .all(channel.id) as VideoRow[];
+  // Load channel's dayparts and non-blocked videos from assigned enabled sources (for YouTube VOD channels)
+  const dayparts =
+    channelMode === 'youtube'
+      ? (db
+          .prepare('SELECT * FROM dayparts WHERE tv_channel_id = ? ORDER BY start_time ASC')
+          .all(channel.id) as DaypartRow[])
+      : [];
 
-  // Pre-fetch Jellyfin or Plex movie pool if post-prime-time uses a media server
+  const allVideos =
+    channelMode === 'youtube'
+      ? (db
+          .prepare(
+            `SELECT v.*
+             FROM videos v
+             INNER JOIN channel_source_map csm ON csm.youtube_source_id = v.youtube_source_id
+             INNER JOIN youtube_sources ys ON ys.id = v.youtube_source_id
+             WHERE csm.tv_channel_id = ?
+               AND ys.enabled = 1
+               AND v.bouncer_status != 'blocked'
+             ORDER BY v.last_aired_at ASC NULLS FIRST, v.published_at DESC`,
+          )
+          .all(channel.id) as VideoRow[])
+      : [];
+
+  // Pre-fetch Jellyfin or Plex media pool (either 24/7 mode or post-prime-time)
   let moviePool: JellyfinMovieItem[] = [];
   let movieItemType: 'jellyfin_movie' | 'plex_movie' = 'jellyfin_movie';
   const cfg = parsePostPrimeConfig(channel.post_prime_config);
 
-  if (channel.post_prime_source === 'library_genre') {
+  if (channelMode === 'plex_247') {
+    movieItemType = 'plex_movie';
+    if (modeCfg.playlist_id) {
+      moviePool = await fetchPlexPlaylistItems(db, modeCfg.playlist_id, fetchFn);
+    } else {
+      moviePool = await fetchPlexMoviesByLibraryGenre(
+        db,
+        modeCfg.library_id ?? '',
+        modeCfg.genre ?? '',
+        fetchFn,
+        { mediaType: modeCfg.media_type, limit: 100 },
+      );
+    }
+  } else if (channelMode === 'jellyfin_247') {
+    movieItemType = 'jellyfin_movie';
+    if (modeCfg.playlist_id) {
+      moviePool = await fetchJellyfinPlaylistItems(db, modeCfg.playlist_id, fetchFn);
+    } else {
+      moviePool = await fetchJellyfinMoviesByLibraryGenre(
+        db,
+        modeCfg.library_id ?? '',
+        modeCfg.genre ?? '',
+        fetchFn,
+        { mediaType: modeCfg.media_type, limit: 100 },
+      );
+    }
+  } else if (channel.post_prime_source === 'library_genre') {
     moviePool = await fetchJellyfinMoviesByLibraryGenre(
       db,
       cfg.library_id ?? '',
@@ -218,6 +288,61 @@ export async function rebuildChannelSchedule(
       });
       cursor = slotEnd;
       lastExternalId = 'off_air';
+      continue;
+    }
+
+    // 1c. 24/7 Live YouTube / Slow TV Channel Mode
+    if (channelMode === 'youtube_live') {
+      const { externalId, videoId } = extractYoutubeLiveTarget(modeCfg);
+      if (!externalId) break;
+      // Emit contiguous 2-hour guide blocks aligned cleanly through the horizon
+      const twoHoursMs = 2 * 3600 * 1000;
+      let blockEnd = new Date(Math.min(cursor.getTime() + twoHoursMs, horizonEnd.getTime()));
+      if (settings.maintenance_enabled) {
+        const nextMaint = nextOccurrenceOfHHMM(cursor, settings.maintenance_start);
+        if (nextMaint.getTime() > cursor.getTime() && nextMaint.getTime() < blockEnd.getTime()) {
+          blockEnd = nextMaint;
+        }
+      }
+      const durationSec = Math.max(60, Math.round((blockEnd.getTime() - cursor.getTime()) / 1000));
+      newSlots.push({
+        tv_channel_id: channel.id,
+        item_type: 'youtube_live',
+        external_id: externalId,
+        title: modeCfg.label?.trim() || `${channel.name} (Live)`,
+        description: modeCfg.description?.trim() || '24/7 Live Broadcast',
+        thumbnail_url: videoId
+          ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`
+          : channel.logo_url ?? null,
+        start_time: toSqliteIso(cursor),
+        end_time: toSqliteIso(blockEnd),
+        duration_sec: durationSec,
+      });
+      cursor = blockEnd;
+      lastExternalId = externalId;
+      continue;
+    }
+
+    // 1d. 24/7 Plex or Jellyfin Channel Mode
+    if (channelMode === 'plex_247' || channelMode === 'jellyfin_247') {
+      if (moviePool.length === 0) break;
+      const item = pickNextMovie(moviePool, usedMovieCounts, lastExternalId, channel, cursor, settings);
+      if (!item) break;
+      const end = new Date(cursor.getTime() + item.durationSec * 1000);
+      newSlots.push({
+        tv_channel_id: channel.id,
+        item_type: movieItemType,
+        external_id: item.id,
+        title: item.title,
+        description: item.description,
+        thumbnail_url: item.thumbnailUrl,
+        start_time: toSqliteIso(cursor),
+        end_time: toSqliteIso(end),
+        duration_sec: item.durationSec,
+      });
+      usedMovieCounts.set(item.id, (usedMovieCounts.get(item.id) ?? 0) + 1);
+      lastExternalId = item.id;
+      cursor = end;
       continue;
     }
 

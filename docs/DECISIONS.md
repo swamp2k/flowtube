@@ -19,3 +19,9 @@
 - **Context:** Plex is already running on `tower` with a Quadro P1000 GPU (driver 580.159.04, `nvidia` Docker runtime).
 - **Why:** Added `plex_library_genre` and `plex_playlist` post-prime-time sources (`src/services/plex.ts`) using direct original-file Plex streams (`Media[0].Part[0].key` + `X-Plex-Token`) to avoid double-transcoding. Enabled `runtime: nvidia` in `docker-compose.yml` and added startup NVENC/VAAPI probing in `src/services/streamer.ts` (`h264_nvenc` encoding with software decode for full AV1/VP9/H.264/HEVC compatibility on Pascal, plus automatic CPU fallback on quick encode failure).
 - **Trade-offs / Gotchas:** Software decode + NVENC encode avoids Pascal GP107 AV1/10-bit decode limitations while offloading ~90% of CPU work to the P1000.
+
+
+## 2026-12-11 — Background `yt-dlp` URL Pre-Resolution & `mpegts.js` Built-In Surf Player
+- **Context:** Cold channel zapping took ~3–5s (dominated by cold `yt-dlp` resolution + 2s GOP wait), and Plex Live TV lacks true `Ch+`/`Ch-` surfing.
+- **Why:** Caching resolved YouTube URLs in-memory (4h TTL, concurrency-2 background warmer + `Ch-1`/`Ch+1` adjacent pre-warm on tune-in) eliminates `yt-dlp` latency on zaps with zero idle GPU cost. Pairing this with `mpegts.js` in `/watch` lets any browser/tablet/HTPC play the exact same `/stream/:channelId` MPEG-TS fan-out stream used by IPTV apps (TiviMate/UHF) and Plex/Jellyfin without maintaining a second HLS pipeline.
+- **Trade-offs / Gotchas:** `mpegts.js` requires MSE support (Chrome, Edge, Firefox, Safari 17+) and adds ~200 KB to the frontend bundle.

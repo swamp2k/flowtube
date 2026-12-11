@@ -127,16 +127,19 @@ export async function fetchJellyfinMoviesByLibraryGenre(
   libraryId: string,
   genre: string,
   fetchFn: typeof fetch = fetch,
+  options: { mediaType?: 'movie' | 'episode'; limit?: number } = {},
 ): Promise<JellyfinMovieItem[]> {
   const auth = getJellyfinAuth(db);
   if (!auth) return [];
   try {
+    const includeType = options.mediaType === 'episode' ? 'Episode' : 'Movie';
+    const limit = Math.max(1, Math.min(options.limit ?? 25, 150));
     const qs = new URLSearchParams({
       Recursive: 'true',
-      IncludeItemTypes: 'Movie',
-      Fields: 'Overview,RunTimeTicks',
+      IncludeItemTypes: includeType,
+      Fields: 'Overview,RunTimeTicks,SeriesName,ParentIndexNumber,IndexNumber',
       SortBy: 'Random',
-      Limit: '25',
+      Limit: String(limit),
     });
     if (libraryId) qs.set('ParentId', libraryId);
     if (genre) qs.set('Genres', genre);
@@ -146,17 +149,34 @@ export async function fetchJellyfinMoviesByLibraryGenre(
     });
     if (!res.ok) return [];
     const data = (await res.json()) as {
-      Items?: Array<{ Id?: string; Name?: string; Overview?: string; RunTimeTicks?: number }>;
+      Items?: Array<{
+        Id?: string;
+        Name?: string;
+        SeriesName?: string;
+        ParentIndexNumber?: number;
+        IndexNumber?: number;
+        Overview?: string;
+        RunTimeTicks?: number;
+      }>;
     };
     return (data.Items ?? [])
       .filter((i) => i.Id && i.Name && i.RunTimeTicks && i.RunTimeTicks > 0)
-      .map((i) => ({
-        id: i.Id!,
-        title: i.Name!,
-        description: i.Overview ?? '',
-        durationSec: Math.max(60, Math.round(i.RunTimeTicks! / 10_000_000)),
-        thumbnailUrl: `${auth.url}/Items/${i.Id}/Images/Primary?api_key=${encodeURIComponent(auth.apiKey)}`,
-      }));
+      .map((i) => {
+        let title = i.Name!;
+        if (includeType === 'Episode' && i.SeriesName) {
+          const s = i.ParentIndexNumber !== undefined ? `S${String(i.ParentIndexNumber).padStart(2, '0')}` : '';
+          const e = i.IndexNumber !== undefined ? `E${String(i.IndexNumber).padStart(2, '0')}` : '';
+          const code = s || e ? ` ${s}${e}` : '';
+          title = `${i.SeriesName}${code} — ${i.Name}`;
+        }
+        return {
+          id: i.Id!,
+          title,
+          description: i.Overview ?? '',
+          durationSec: Math.max(60, Math.round(i.RunTimeTicks! / 10_000_000)),
+          thumbnailUrl: `${auth.url}/Items/${i.Id}/Images/Primary?api_key=${encodeURIComponent(auth.apiKey)}`,
+        };
+      });
   } catch {
     return [];
   }

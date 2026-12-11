@@ -2,6 +2,7 @@ export type VoteBouncerAction = 'block' | 'graveyard' | 'allow';
 export type HwAccelMode = 'auto' | 'nvenc' | 'vaapi' | 'cpu';
 export type StreamQuality = '480p' | '720p' | '1080p' | '1440p' | '4k';
 export type LlmProvider = 'disabled' | 'openai' | 'anthropic' | 'gemini' | 'paseo';
+export type ChannelMode = 'youtube' | 'plex_247' | 'jellyfin_247' | 'youtube_live';
 export type PostPrimeSource =
   | 'off'
   | 'library_genre'
@@ -103,6 +104,8 @@ export interface TvChannel {
   channel_number: number;
   name: string;
   logo_url: string | null;
+  channel_mode?: ChannelMode;
+  channel_mode_config?: string;
   post_prime_source: PostPrimeSource;
   post_prime_config: string;
   post_prime_start: string;
@@ -120,7 +123,7 @@ export interface TvChannel {
 export interface ScheduleSlot {
   id: number;
   tv_channel_id: number;
-  item_type: 'youtube' | 'jellyfin_movie' | 'plex_movie' | 'maintenance';
+  item_type: 'youtube' | 'youtube_live' | 'jellyfin_movie' | 'plex_movie' | 'maintenance';
   external_id: string;
   title: string;
   description: string | null;
@@ -128,6 +131,20 @@ export interface ScheduleSlot {
   start_time: string;
   end_time: string;
   duration_sec: number;
+}
+
+export interface EpgGuideChannel {
+  channel: TvChannel;
+  logoUrl: string;
+  streamUrl: string;
+  currentSlot: ScheduleSlot | null;
+  nextSlot: ScheduleSlot | null;
+  upcomingSlots: ScheduleSlot[];
+}
+
+export interface EpgGuideResponse {
+  now: string;
+  channels: EpgGuideChannel[];
 }
 
 export interface StatusResponse {

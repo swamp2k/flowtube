@@ -13,6 +13,7 @@ export function SourcesView() {
   const [tab, setTab] = useState<ImportTab>('search');
   const [content, setContent] = useState('');
   const [busy, setBusy] = useState(false);
+  const [pruning, setPruning] = useState(false);
   const [pollingId, setPollingId] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedScript, setCopiedScript] = useState(false);
@@ -115,6 +116,24 @@ export function SourcesView() {
       setNotice(err instanceof Error ? err.message : 'Poll failed');
     } finally {
       setPollingId(null);
+    }
+  };
+
+  const handlePruneShorts = async () => {
+    setPruning(true);
+    setNotice(null);
+    try {
+      const res = await api.pruneShorts(true);
+      setNotice(
+        res.pruned > 0
+          ? `Pruned ${res.pruned} legacy Short(s) across ${res.affectedSources} subscription(s) and refreshed EPG (${res.schedule.slotsCreated} slots).`
+          : `Scanned ${res.scanned} short candidate(s) — no legacy Shorts found!`,
+      );
+      await load();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Failed to prune Shorts');
+    } finally {
+      setPruning(false);
     }
   };
 
@@ -361,6 +380,20 @@ export function SourcesView() {
 
       {/* Sources List */}
       <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/70">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/40 px-4 py-2.5">
+          <div className="text-xs font-medium text-slate-300">
+            {sources.length} Subscription{sources.length === 1 ? '' : 's'}
+          </div>
+          <button
+            type="button"
+            disabled={pruning || sources.length === 0}
+            onClick={() => void handlePruneShorts()}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+          >
+            <Trash2 className="h-3.5 w-3.5 text-amber-400" />
+            {pruning ? 'Pruning Shorts…' : 'Prune Legacy Shorts'}
+          </button>
+        </div>
         <table className="w-full text-left text-sm">
           <thead className="border-b border-slate-800 bg-slate-950/60 text-xs uppercase text-slate-400">
             <tr>

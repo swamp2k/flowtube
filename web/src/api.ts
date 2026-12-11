@@ -2,6 +2,7 @@ import type {
   AppSettings,
   DirectorDraft,
   DirectorProposedChannel,
+  EpgGuideResponse,
   RatingsReviewResponse,
   StatusResponse,
   TvChannel,
@@ -55,6 +56,22 @@ export const api = {
     }),
   pollSource: (id: number) =>
     request<{ fetched: number; added: number }>(`/api/sources/${id}/poll`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  pruneShorts: (verifyBorderline = true) =>
+    request<{
+      scanned: number;
+      pruned: number;
+      affectedSources: number;
+      schedule: { channelsScheduled: number; slotsCreated: number };
+    }>('/api/sources/prune-shorts', {
+      method: 'POST',
+      body: JSON.stringify({ verifyBorderline }),
+    }),
+  getEpgGuide: () => request<EpgGuideResponse>('/api/epg/guide'),
+  prewarmChannel: (channelId: number) =>
+    request<{ ok: boolean; warmed: number[] }>(`/api/stream/${channelId}/prewarm`, {
       method: 'POST',
       body: JSON.stringify({}),
     }),
@@ -113,12 +130,15 @@ export const api = {
     request<string[]>(`/api/plex/genres${libraryId ? `?libraryId=${encodeURIComponent(libraryId)}` : ''}`),
   getPlexPlaylists: () => request<Array<{ id: string; name: string }>>('/api/plex/playlists'),
 
-  proposeDirectorLineup: () =>
+  proposeDirectorLineup: (targetChannels?: number) =>
     request<{
       ok: true;
       draft: DirectorDraft;
       enrichment: { totalEnabled: number; polledCount: number };
-    }>('/api/director/propose', { method: 'POST', body: JSON.stringify({}) }),
+    }>('/api/director/propose', {
+      method: 'POST',
+      body: JSON.stringify(targetChannels ? { targetChannels } : {}),
+    }),
   getDirectorDrafts: () =>
     request<{ drafts: DirectorDraft[]; latestPending: DirectorDraft | null }>('/api/director/drafts'),
   applyDirectorDraft: (id: number, channels: DirectorProposedChannel[]) =>

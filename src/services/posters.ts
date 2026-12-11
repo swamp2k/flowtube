@@ -377,7 +377,7 @@ async function fetchYoutubeThumbnail(
   return null;
 }
 
-const MAX_CACHED_ART_FILES = 600;
+const MAX_CACHED_ART_FILES = 2500;
 
 export class PosterService {
   private readonly artDir: string;

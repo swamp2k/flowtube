@@ -20,6 +20,6 @@ export function loadConfig(): AppConfig {
     hostUrl: (process.env.HOST_URL || '').replace(/\/+$/, ''),
     pollIntervalMinutes: Number(process.env.POLL_INTERVAL_MINUTES || 60),
     scheduleHorizonHours: Number(process.env.SCHEDULE_HORIZON_HOURS || 26),
-    tunerCount: Number(process.env.TUNER_COUNT || 8),
+    tunerCount: Number(process.env.TUNER_COUNT || 16),
   };
 }

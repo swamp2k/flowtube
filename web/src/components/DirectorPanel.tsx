@@ -16,6 +16,7 @@ export function DirectorPanel({ sources, onApplied }: DirectorPanelProps) {
   const [enrichmentNote, setEnrichmentNote] = useState<string | null>(null);
   const [busy, setBusy] = useState<'propose' | 'apply' | 'discard' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [targetChannels, setTargetChannels] = useState<number>(35);
 
   const sourceMap = new Map(sources.map((s) => [s.id, s]));
 
@@ -52,7 +53,7 @@ export function DirectorPanel({ sources, onApplied }: DirectorPanelProps) {
     setError(null);
     setEnrichmentNote(null);
     try {
-      const res = await api.proposeDirectorLineup();
+      const res = await api.proposeDirectorLineup(targetChannels);
       setDraft(res.draft);
       setEditedChannels(res.draft.channels);
       setEnrichmentNote(
@@ -158,7 +159,19 @@ export function DirectorPanel({ sources, onApplied }: DirectorPanelProps) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-300">
+            <span className="text-slate-400">Target</span>
+            <input
+              type="number"
+              min={8}
+              max={50}
+              value={targetChannels}
+              onChange={(e) => setTargetChannels(Math.max(8, Math.min(50, Number(e.target.value) || 35)))}
+              className="w-12 bg-transparent text-center font-mono text-sky-400 focus:outline-none"
+            />
+            <span className="text-slate-400">ch</span>
+          </label>
           {draft && (
             <button
               type="button"

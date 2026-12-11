@@ -144,11 +144,26 @@ export async function listPlexPlaylists(
 interface PlexMetadataItem {
   ratingKey?: string;
   title?: string;
+  grandparentTitle?: string;
+  parentIndex?: number;
+  index?: number;
+  type?: string;
   summary?: string;
   duration?: number;
   thumb?: string;
+  grandparentThumb?: string;
   Genre?: Array<{ tag?: string }>;
   Media?: Array<{ Part?: Array<{ key?: string }> }>;
+}
+
+function formatPlexTitle(item: PlexMetadataItem): string {
+  if (item.type === 'episode' && item.grandparentTitle) {
+    const s = item.parentIndex !== undefined ? `S${String(item.parentIndex).padStart(2, '0')}` : '';
+    const e = item.index !== undefined ? `E${String(item.index).padStart(2, '0')}` : '';
+    const code = s || e ? ` ${s}${e}` : '';
+    return `${item.grandparentTitle}${code} — ${item.title ?? ''}`.trim();
+  }
+  return item.title ?? '';
 }
 
 function mapPlexItems(
@@ -157,15 +172,18 @@ function mapPlexItems(
 ): PlexMovieItem[] {
   return items
     .filter((i) => i.ratingKey && i.title && i.duration && i.duration > 0)
-    .map((i) => ({
-      id: i.ratingKey!,
-      title: i.title!,
-      description: i.summary ?? '',
-      durationSec: Math.max(60, Math.round(i.duration! / 1000)),
-      thumbnailUrl: i.thumb
-        ? `${auth.url}${i.thumb}?X-Plex-Token=${encodeURIComponent(auth.token)}`
-        : '',
-    }));
+    .map((i) => {
+      const thumbPath = i.thumb || i.grandparentThumb;
+      return {
+        id: i.ratingKey!,
+        title: formatPlexTitle(i),
+        description: i.summary ?? '',
+        durationSec: Math.max(60, Math.round(i.duration! / 1000)),
+        thumbnailUrl: thumbPath
+          ? `${auth.url}${thumbPath}?X-Plex-Token=${encodeURIComponent(auth.token)}`
+          : '',
+      };
+    });
 }
 
 export async function fetchPlexMoviesByLibraryGenre(
@@ -173,19 +191,32 @@ export async function fetchPlexMoviesByLibraryGenre(
   libraryId: string,
   genre: string,
   fetchFn: typeof fetch = fetch,
+  options: { mediaType?: 'movie' | 'episode'; limit?: number } = {},
 ): Promise<PlexMovieItem[]> {
   const auth = getPlexAuth(db);
   if (!auth) return [];
   try {
     let targetLibraryId = libraryId;
+    let detectedType: 'movie' | 'episode' | undefined = options.mediaType;
+    const libs = await listPlexLibraries(db, fetchFn);
     if (!targetLibraryId) {
-      const libs = await listPlexLibraries(db, fetchFn);
-      targetLibraryId = libs.find((l) => l.type === 'movie')?.id ?? libs[0]?.id ?? '';
+      const preferred =
+        detectedType === 'episode'
+          ? libs.find((l) => l.type === 'show')
+          : libs.find((l) => l.type === 'movie');
+      targetLibraryId = preferred?.id ?? libs[0]?.id ?? '';
     }
     if (!targetLibraryId) return [];
+    if (!detectedType) {
+      const matchedLib = libs.find((l) => l.id === targetLibraryId);
+      detectedType = matchedLib?.type === 'show' ? 'episode' : 'movie';
+    }
+
+    const plexType = detectedType === 'episode' ? '4' : '1';
+    const limit = Math.max(1, Math.min(options.limit ?? 25, 150));
 
     // Resolve genre key if a genre name was supplied
-    const qs = new URLSearchParams({ type: '1', sort: 'random' });
+    const qs = new URLSearchParams({ type: plexType, sort: 'random' });
     if (genre) {
       const genreRes = await fetchFn(
         `${auth.url}/library/sections/${encodeURIComponent(targetLibraryId)}/genre`,
@@ -218,7 +249,7 @@ export async function fetchPlexMoviesByLibraryGenre(
       items = items.filter((m) => (m.Genre ?? []).some((g) => g.tag?.toLowerCase() === lower));
     }
 
-    return mapPlexItems(items.slice(0, 25), auth);
+    return mapPlexItems(items.slice(0, limit), auth);
   } catch {
     return [];
   }

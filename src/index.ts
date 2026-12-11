@@ -81,6 +81,9 @@ async function main(): Promise<void> {
     await rebuildAllSchedules(db, { horizonHours: config.scheduleHorizonHours });
   }
 
+  // Background URL pre-resolver for fast (<1.5s) channel surfing
+  streamer.startBackgroundPrewarmer(90_000);
+
   // Periodic RSS polling & rolling EPG refresh
   const pollMs = Math.max(10, config.pollIntervalMinutes) * 60 * 1000;
   const pollTimer = setInterval(async () => {

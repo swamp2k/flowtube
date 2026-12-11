@@ -60,7 +60,9 @@ CREATE TABLE IF NOT EXISTS tv_channels (
     loop_pool INTEGER DEFAULT 1,           -- 1 = allow looping backlog when cooldown exhausted
     repeat_cooldown_hours INTEGER DEFAULT 24,
     broadcast_start_hour TEXT,             -- optional 'HH:MM' daily broadcast window start
-    broadcast_end_hour TEXT                -- optional 'HH:MM' daily broadcast window end
+    broadcast_end_hour TEXT,               -- optional 'HH:MM' daily broadcast window end
+    channel_mode TEXT DEFAULT 'youtube',   -- 'youtube' | 'plex_247' | 'jellyfin_247' | 'youtube_live'
+    channel_mode_config TEXT DEFAULT '{}'  -- JSON config for non-YouTube / live channels
 );
 
 -- Many-to-many mapping: assign YouTube subscriptions to one or more TV channels
@@ -106,7 +108,7 @@ CREATE TABLE IF NOT EXISTS videos (
 CREATE TABLE IF NOT EXISTS schedule_slots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     tv_channel_id INTEGER NOT NULL,
-    item_type TEXT NOT NULL,   -- 'youtube' | 'jellyfin_movie' | 'plex_movie' | 'maintenance'
+    item_type TEXT NOT NULL,   -- 'youtube' | 'youtube_live' | 'jellyfin_movie' | 'plex_movie' | 'maintenance'
     external_id TEXT NOT NULL, -- yt_video_id or Jellyfin/Plex Item ID
     title TEXT NOT NULL,
     description TEXT,

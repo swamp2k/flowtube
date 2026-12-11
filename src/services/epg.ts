@@ -100,6 +100,8 @@ export function generateXmltv(db: DB, baseUrl?: string): string {
     if (normalizedBase) {
       if (s.item_type === 'youtube') {
         iconUrl = `${normalizedBase}/art/poster/${s.tv_channel_id}/youtube/${encodeURIComponent(s.external_id)}.jpg`;
+      } else if (s.item_type === 'youtube_live' && /^[\w-]{11}$/.test(s.external_id)) {
+        iconUrl = `${normalizedBase}/art/poster/${s.tv_channel_id}/youtube/${encodeURIComponent(s.external_id)}.jpg`;
       } else if (s.item_type === 'maintenance') {
         const kind = s.external_id === 'off_air' ? 'off_air' : 'maintenance';
         iconUrl = `${normalizedBase}/art/poster/${s.tv_channel_id}/${kind}/slate.jpg`;
@@ -111,9 +113,11 @@ export function generateXmltv(db: DB, baseUrl?: string): string {
     const category =
       s.item_type === 'jellyfin_movie' || s.item_type === 'plex_movie'
         ? 'Movie'
-        : s.item_type === 'maintenance'
-          ? 'Maintenance'
-          : 'YouTube';
+        : s.item_type === 'youtube_live'
+          ? 'Live'
+          : s.item_type === 'maintenance'
+            ? 'Maintenance'
+            : 'YouTube';
     out.push(`    <category lang="en">${category}</category>`);
     out.push('  </programme>');
   }

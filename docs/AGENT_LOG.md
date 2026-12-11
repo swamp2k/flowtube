@@ -136,3 +136,23 @@
 - **Summary of changes:**
   - Added `.github/workflows/docker-publish.yml` to run typecheck + Vitest and automatically build & push `ghcr.io/swamp2k/flowtube:latest` (plus `sha-*` and semver tags) on every push to `main`.
   - Added OCI + Unraid WebUI labels to `Dockerfile` and switched `docker-compose.yml` from local `build: .` to `image: ghcr.io/swamp2k/flowtube:latest` so Unraid's Docker page automatically detects updates ("up-to-date" / "apply update").
+
+
+## 2026-12-11 — "Cable Flow" Upgrade: Fast-Zap Backend, 35+ Channel Dial, 24/7 Plex/Jellyfin/Live Modes & `/watch` Surf Player
+- **Agent:** Antigravity
+- **Summary of changes:**
+  - **Fast-Zap Backend (`src/services/streamer.ts`, `src/config.ts`, `src/index.ts`, `src/services/posters.ts`):**
+    - Added `YoutubeUrlCache` (4h TTL for VOD, 20m for live, in-flight deduplication) and background pre-warmer (`startBackgroundPrewarmer`, concurrency 2) plus automatic `prewarmAdjacentChannels(Ch-1, Ch+1)` on viewer tune-in and `POST /api/stream/:channelId/prewarm`.
+    - Tightened `ffmpeg` startup latency: lowered GOP from `-g 60` → `-g 30` (1s keyframes), added `-probesize 500000 -analyzeduration 500000` and `-muxpreload 0`.
+    - Raised default `TUNER_COUNT` from `8` → `16` and `PosterService` LRU cache from `600` → `2500`.
+  - **Legacy Shorts Pruner (`src/services/youtube.ts`, `src/routes/api.ts`, `web/src/components/SourcesView.tsx`):**
+    - Added `pruneLegacyShorts()` and `POST /api/sources/prune-shorts` + **Prune Legacy Shorts** button in Subscriptions view to remove pre-filter Shorts (`<=65s` or `#Shorts`) and refresh future EPG slots.
+  - **24/7 Plex/Jellyfin & Live YouTube Channels (`src/db/schema.sql`, `src/db/index.ts`, `src/services/{plex,jellyfin,scheduler,streamer,epg}.ts`, `web/src/components/ChannelsView.tsx`):**
+    - Added `channel_mode` (`'youtube' | 'plex_247' | 'jellyfin_247' | 'youtube_live'`) and `channel_mode_config` to `tv_channels` and `'youtube_live'` to `schedule_slots.item_type`.
+    - Extended Plex & Jellyfin fetchers to support TV Show Episodes (formatted as `Show S01E02 — Title`) and larger 24/7 pools (up to 100 items).
+    - Added 24/7 `youtube_live` scheduling (2h guide blocks) and live-safe `ffmpeg` args (skips `-ss`, `-t`, and bumpers).
+  - **AI TV Director Expansion (`src/services/director.ts`, `src/routes/api.ts`, `web/src/components/DirectorPanel.tsx`):**
+    - Added configurable `targetChannels` (8–50, default 35 for 150+ subs), bumped `maxTokens` to `16384` and timeout to `90s`, unpacked `#999 Public Access` into tighter micro-vibe networks, and preserved non-YouTube 24/7 channels untouched during `applyDirectorDraft()`.
+  - **Built-in `/watch` Couch & Surf Player (`web/src/components/WatchView.tsx`, `web/src/App.tsx`, `src/routes/api.ts`):**
+    - Added `GET /api/epg/guide` and `mpegts.js` fullscreen browser player with `↑/↓` zapping, `0–9` direct channel entry, `L` last-channel recall, `G` transparent cable mini-guide, retro OSD banner, touch swipe support, and adjacent-channel pre-warming.
+  - Added `tests/cable_flow.test.ts` covering all new functionality.

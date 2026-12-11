@@ -359,7 +359,7 @@ describe('Milestone 3: AI TV Director Lineup Generator (Draft & Review)', () => 
     expect(propRes.ok).toBe(true);
     if (!propRes.ok) throw new Error('expected ok');
 
-    expect(capturedMaxTokens).toBe(8192);
+    expect(capturedMaxTokens).toBe(16384);
     expect(capturedPrompt).toContain('INSANE $10,000 Gaming PC Build!!');
     expect(propRes.draft.status).toBe('pending');
     expect(propRes.draft.channels).toHaveLength(5);

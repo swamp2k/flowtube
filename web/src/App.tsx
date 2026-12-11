@@ -1,11 +1,18 @@
 import { useState } from 'react';
-import { Tv, Radio, Rss, Settings } from 'lucide-react';
+import { Tv, Radio, Rss, Settings, Play } from 'lucide-react';
 import { StatusView } from './components/StatusView';
 import { ChannelsView } from './components/ChannelsView';
 import { SourcesView } from './components/SourcesView';
 import { SettingsView } from './components/SettingsView';
+import { WatchView } from './components/WatchView';
 
 type Tab = 'status' | 'channels' | 'sources' | 'settings';
+
+function parseWatchRoute(): { isWatch: boolean; channelNumber: number | null } {
+  const m = window.location.pathname.match(/^\/watch(?:\/(\d+))?\/?$/i);
+  if (!m) return { isWatch: false, channelNumber: null };
+  return { isWatch: true, channelNumber: m[1] ? Number(m[1]) : null };
+}
 
 function resolveInitialTab(): Tab {
   const params = new URLSearchParams(window.location.search);
@@ -20,7 +27,23 @@ function resolveInitialTab(): Tab {
 }
 
 export function App() {
+  const initialWatch = parseWatchRoute();
+  const [watchMode, setWatchMode] = useState(initialWatch.isWatch);
+  const [watchChannelNum, setWatchChannelNum] = useState<number | null>(initialWatch.channelNumber);
   const [tab, setTab] = useState<Tab>(resolveInitialTab);
+
+  if (watchMode) {
+    return (
+      <WatchView
+        initialChannelNumber={watchChannelNum}
+        onExit={() => {
+          setWatchMode(false);
+          setWatchChannelNum(null);
+          window.history.replaceState(null, '', '/');
+        }}
+      />
+    );
+  }
 
   const navItems: Array<{ id: Tab; label: string; icon: typeof Tv }> = [
     { id: 'status', label: 'Status', icon: Radio },
@@ -62,6 +85,16 @@ export function App() {
                 </button>
               );
             })}
+            <button
+              onClick={() => {
+                setWatchMode(true);
+                window.history.pushState(null, '', '/watch');
+              }}
+              className="ml-1 inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm transition hover:bg-sky-500"
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              <span>Watch TV</span>
+            </button>
           </nav>
         </div>
       </header>

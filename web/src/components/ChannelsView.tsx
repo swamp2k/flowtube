@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2, Save, Clock, Film, Sparkles, Upload, RotateCcw } from 'lucide-react';
 import { api } from '../api';
 import { DirectorPanel } from './DirectorPanel';
-import type { PostPrimeSource, TvChannel, YoutubeSource } from '../types';
+import type { ChannelMode, PostPrimeSource, TvChannel, YoutubeSource } from '../types';
 
 export function ChannelsView() {
   const [channels, setChannels] = useState<TvChannel[]>([]);
@@ -13,6 +13,7 @@ export function ChannelsView() {
   // New channel form
   const [newNumber, setNewNumber] = useState('101');
   const [newName, setNewName] = useState('');
+  const [newMode, setNewMode] = useState<ChannelMode>('youtube');
 
   // Daypart add form
   const [dpName, setDpName] = useState('Morning');
@@ -64,6 +65,7 @@ export function ChannelsView() {
       const created = await api.createChannel({
         channel_number: Number(newNumber),
         name: newName.trim(),
+        channel_mode: newMode,
       });
       setNewName('');
       await load();
@@ -150,9 +152,22 @@ export function ChannelsView() {
             type="text"
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            placeholder="e.g. Tech & Reviews, Hobbies, Late Night Sci-Fi"
+            placeholder="e.g. Tech & Reviews, 24/7 Sci-Fi Movies, NASA Live"
             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
           />
+        </div>
+        <div>
+          <label className="block text-xs text-slate-400">Mode</label>
+          <select
+            value={newMode}
+            onChange={(e) => setNewMode(e.target.value as ChannelMode)}
+            className="mt-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+          >
+            <option value="youtube">YouTube VOD</option>
+            <option value="plex_247">24/7 Plex</option>
+            <option value="jellyfin_247">24/7 Jellyfin</option>
+            <option value="youtube_live">24/7 YouTube Live</option>
+          </select>
         </div>
         <button
           onClick={handleCreate}
@@ -189,7 +204,13 @@ export function ChannelsView() {
                   <div className="truncate">
                     <div className="truncate font-medium">{ch.name}</div>
                     <div className="text-xs text-slate-400">
-                      {ch.sourceIds.length} source(s) · {ch.dayparts.length} daypart(s)
+                      {ch.channel_mode === 'plex_247'
+                        ? '24/7 Plex Channel'
+                        : ch.channel_mode === 'jellyfin_247'
+                          ? '24/7 Jellyfin Channel'
+                          : ch.channel_mode === 'youtube_live'
+                            ? '24/7 Live Stream'
+                            : `${ch.sourceIds.length} source(s) · ${ch.dayparts.length} daypart(s)`}
                     </div>
                   </div>
                 </div>
@@ -278,9 +299,26 @@ function ChannelEditor(props: {
       return {};
     }
   })();
+  const parsedModeCfg = (() => {
+    try {
+      return JSON.parse(channel.channel_mode_config || '{}') as Record<string, string>;
+    } catch {
+      return {};
+    }
+  })();
 
   const [name, setName] = useState(channel.name);
   const [channelNumber, setChannelNumber] = useState(String(channel.channel_number));
+  const [channelMode, setChannelMode] = useState<ChannelMode>(channel.channel_mode ?? 'youtube');
+  const [modeLibraryId, setModeLibraryId] = useState(parsedModeCfg.library_id ?? '');
+  const [modeGenre, setModeGenre] = useState(parsedModeCfg.genre ?? '');
+  const [modePlaylistId, setModePlaylistId] = useState(parsedModeCfg.playlist_id ?? '');
+  const [modeMediaType, setModeMediaType] = useState<'movie' | 'episode'>(
+    parsedModeCfg.media_type === 'episode' ? 'episode' : 'movie',
+  );
+  const [liveUrl, setLiveUrl] = useState(parsedModeCfg.live_url ?? parsedModeCfg.video_id ?? '');
+  const [liveLabel, setLiveLabel] = useState(parsedModeCfg.label ?? '');
+  const [liveDesc, setLiveDesc] = useState(parsedModeCfg.description ?? '');
   const [logoUrl, setLogoUrl] = useState(channel.logo_url ?? '');
   const [logoBusy, setLogoBusy] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
@@ -347,10 +385,20 @@ function ChannelEditor(props: {
         : postPrimeSource === 'playlist' || postPrimeSource === 'plex_playlist'
           ? { playlist_id: playlistId }
           : {};
+    const channel_mode_config =
+      channelMode === 'plex_247' || channelMode === 'jellyfin_247'
+        ? modePlaylistId
+          ? { playlist_id: modePlaylistId }
+          : { library_id: modeLibraryId, genre: modeGenre, media_type: modeMediaType }
+        : channelMode === 'youtube_live'
+          ? { live_url: liveUrl.trim(), label: liveLabel.trim(), description: liveDesc.trim() }
+          : {};
     void onSave({
       name,
       channel_number: Number(channelNumber),
       logo_url: logoUrl || null,
+      channel_mode: channelMode,
+      channel_mode_config,
       enabled,
       rewrite_titles: rewriteTitles,
       loop_pool: loopPool,
@@ -457,6 +505,152 @@ function ChannelEditor(props: {
         {logoError && <div className="text-xs text-rose-400">{logoError}</div>}
       </div>
 
+      {/* Channel Mode Configuration */}
+      <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-medium uppercase tracking-wide text-slate-300">
+            Channel Programming Mode
+          </div>
+          <select
+            value={channelMode}
+            onChange={(e) => setChannelMode(e.target.value as ChannelMode)}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-1 text-xs font-medium text-sky-300"
+          >
+            <option value="youtube">YouTube VOD Rotation</option>
+            <option value="plex_247">24/7 Plex Channel (Movies / TV Shows / Playlist)</option>
+            <option value="jellyfin_247">24/7 Jellyfin Channel (Movies / TV Shows / Playlist)</option>
+            <option value="youtube_live">24/7 YouTube Live / Slow TV Stream</option>
+          </select>
+        </div>
+
+        {(channelMode === 'plex_247' || channelMode === 'jellyfin_247') && (() => {
+          const isPlex = channelMode === 'plex_247';
+          const libs = isPlex ? plexLibs : jfLibs;
+          const genres = isPlex ? plexGenres : jfGenres;
+          const playlists = isPlex ? plexPlaylists : jfPlaylists;
+          const label = isPlex ? 'Plex' : 'Jellyfin';
+          return (
+            <div className="grid gap-3 sm:grid-cols-2 pt-1">
+              <div>
+                <label className="block text-xs text-slate-400">{label} Playlist (optional — overrides library)</label>
+                <select
+                  value={modePlaylistId}
+                  onChange={(e) => setModePlaylistId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+                >
+                  <option value="">Use Library + Genre below</option>
+                  {playlists.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {!modePlaylistId && (
+                <>
+                  <div>
+                    <label className="block text-xs text-slate-400">Media Type</label>
+                    <select
+                      value={modeMediaType}
+                      onChange={(e) => setModeMediaType(e.target.value as 'movie' | 'episode')}
+                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+                    >
+                      <option value="movie">Movies</option>
+                      <option value="episode">TV Show Episodes (24/7 Sitcoms / Series)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400">{label} Library</label>
+                    {libs.length > 0 ? (
+                      <select
+                        value={modeLibraryId}
+                        onChange={(e) => setModeLibraryId(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+                      >
+                        <option value="">Auto-detect library</option>
+                        {libs.map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={modeLibraryId}
+                        onChange={(e) => setModeLibraryId(e.target.value)}
+                        placeholder={`${label} library ID`}
+                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-400">Genre Filter (optional)</label>
+                    {genres.length > 0 ? (
+                      <select
+                        value={modeGenre}
+                        onChange={(e) => setModeGenre(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+                      >
+                        <option value="">All genres</option>
+                        {genres.map((g) => (
+                          <option key={g} value={g}>
+                            {g}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        type="text"
+                        value={modeGenre}
+                        onChange={(e) => setModeGenre(e.target.value)}
+                        placeholder="e.g. Sci-Fi, Comedy, Action"
+                        className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+                      />
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })()}
+
+        {channelMode === 'youtube_live' && (
+          <div className="grid gap-3 sm:grid-cols-2 pt-1">
+            <div className="sm:col-span-2">
+              <label className="block text-xs text-slate-400">YouTube Live URL or Video ID</label>
+              <input
+                type="text"
+                value={liveUrl}
+                onChange={(e) => setLiveUrl(e.target.value)}
+                placeholder="https://www.youtube.com/watch?v=... or https://www.youtube.com/@SkyNews/live"
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">EPG Guide Title (optional)</label>
+              <input
+                type="text"
+                value={liveLabel}
+                onChange={(e) => setLiveLabel(e.target.value)}
+                placeholder="e.g. NASA Live Earth Views"
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">Description (optional)</label>
+              <input
+                type="text"
+                value={liveDesc}
+                onChange={(e) => setLiveDesc(e.target.value)}
+                placeholder="24/7 Live Broadcast"
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm text-slate-100"
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Curation & Broadcast Rules */}
       <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
         <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-300">
@@ -515,7 +709,8 @@ function ChannelEditor(props: {
         </div>
       </div>
 
-      {/* Assigned Subscriptions */}
+      {/* Assigned Subscriptions (YouTube VOD mode only) */}
+      {channelMode === 'youtube' && (
       <div className="space-y-2">
         <div className="text-xs font-medium uppercase tracking-wide text-slate-400">
           Assigned YouTube Subscriptions ({sourceIds.length})
@@ -540,8 +735,10 @@ function ChannelEditor(props: {
           </div>
         )}
       </div>
+      )}
 
-      {/* Post-Prime-Time Picker */}
+      {/* Post-Prime-Time Picker (YouTube VOD mode only) */}
+      {channelMode === 'youtube' && (
       <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
         <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-300">
           <Film className="h-4 w-4 text-sky-400" />
@@ -677,8 +874,10 @@ function ChannelEditor(props: {
           Always let movies finish (never hard-cut mid-movie; overruns absorbed by maintenance window)
         </label>
       </div>
+      )}
 
-      {/* Dayparts */}
+      {/* Dayparts (YouTube VOD mode only) */}
+      {channelMode === 'youtube' && (
       <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
         <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-300">
           <Clock className="h-4 w-4 text-sky-400" />
@@ -771,6 +970,7 @@ function ChannelEditor(props: {
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 }
