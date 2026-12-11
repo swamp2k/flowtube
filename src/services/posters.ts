@@ -160,9 +160,9 @@ export function buildShowPosterFfmpegArgs(params: ShowPosterParams): string[] {
     // Top header band + accent stripe
     'drawbox=x=0:y=0:w=600:h=86:color=0x090d16@0.78:t=fill',
     `drawbox=x=0:y=0:w=600:h=8:color=${accent}:t=fill`,
-    // Crisp dark frame behind the 560x315 hero thumbnail (y=260)
-    'drawbox=x=16:y=256:w=568:h=323:color=0x090d16@0.85:t=fill',
-    `drawbox=x=16:y=256:w=568:h=323:color=${accent}@0.65:t=2`,
+    // Crisp dark frame behind the 560x316 hero thumbnail (y=260; even dims for yuv420p)
+    'drawbox=x=16:y=256:w=568:h=324:color=0x090d16@0.85:t=fill',
+    `drawbox=x=16:y=256:w=568:h=324:color=${accent}@0.65:t=2`,
     // Bottom title card band
     'drawbox=x=0:y=630:w=600:h=270:color=0x090d16@0.82:t=fill',
     `drawbox=x=24:y=630:w=84:h=4:color=${accent}:t=fill`,
@@ -196,7 +196,7 @@ export function buildShowPosterFfmpegArgs(params: ShowPosterParams): string[] {
   const filterComplex = [
     `[0:v]${preCrop}split=2[bg_src][fg_src]`,
     `[bg_src]scale=600:900:force_original_aspect_ratio=increase,crop=600:900,gblur=sigma=26,eq=brightness=-0.16:saturation=1.15,${overlayDraws.join(',')}[bg]`,
-    `[fg_src]scale=560:315:force_original_aspect_ratio=decrease,pad=560:315:(ow-iw)/2:(oh-ih)/2:color=0x090d16[fg]`,
+    `[fg_src]scale=560:316:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=560:316:(ow-iw)/2:(oh-ih)/2:color=0x090d16[fg]`,
     `[bg][fg]overlay=20:260${textDraws.length > 0 ? `,${textDraws.join(',')}` : ''}[out]`,
   ].join(';');
 
@@ -447,7 +447,7 @@ export class PosterService {
     fallbackThumbUrl?: string | null;
   }): Promise<Buffer | null> {
     const key = this.hashKey(
-      `yt:v1:${params.videoId}:${params.channelNumber}:${params.channelName}:${params.title}:${params.creatorName ?? ''}`,
+      `yt:v2:${params.videoId}:${params.channelNumber}:${params.channelName}:${params.title}:${params.creatorName ?? ''}`,
     );
     const cacheFile = path.join(this.artDir, `poster-${key}.jpg`);
 

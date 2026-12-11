@@ -440,7 +440,7 @@ describe('Tuner, HDHomeRun, and REST API endpoints', () => {
     const fc = showArgs[showArgs.indexOf('-filter_complex') + 1];
     expect(fc).toContain('crop=iw:iw*9/16');
     expect(fc).toContain('scale=600:900:force_original_aspect_ratio=increase,crop=600:900,gblur=sigma=26');
-    expect(fc).toContain('scale=560:315:force_original_aspect_ratio=decrease');
+    expect(fc).toContain('scale=560:316:force_original_aspect_ratio=decrease:force_divisible_by=2');
     expect(fc).toContain('overlay=20:260');
 
     const slateArgs = buildSlatePosterFfmpegArgs({
