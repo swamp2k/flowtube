@@ -1,11 +1,13 @@
 services:
   flowtube:
-    build: .
+    image: ghcr.io/swamp2k/flowtube:latest
     container_name: flowtube
     restart: unless-stopped
     runtime: nvidia
     ports:
       - "8484:8484"
+    labels:
+      - "net.unraid.docker.webui=http://[IP]:[PORT:8484]/"
     environment:
       - TZ=Europe/Copenhagen
       - PUID=99

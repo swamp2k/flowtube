@@ -21,6 +21,10 @@ RUN npm run build
 # Stage 2: Runtime image with Node 22, ffmpeg, and yt-dlp
 FROM node:22-bookworm-slim AS runtime
 
+LABEL org.opencontainers.image.source="https://github.com/swamp2k/flowtube" \
+      org.opencontainers.image.description="FlowTube — Self-hosted linear YouTube TV tuner for Plex & Jellyfin" \
+      net.unraid.docker.webui="http://[IP]:[PORT:8484]/"
+
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

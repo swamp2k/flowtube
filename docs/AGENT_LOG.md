@@ -130,3 +130,9 @@
   - Updated `src/services/epg.ts` to resolve relative `/art/uploads/...` paths against `baseUrl` in both M3U and XMLTV.
   - Updated `web/src/components/ChannelsView.tsx` with a live logo preview thumbnail, **Upload Image** button, **Reset to Auto** button, and kept the external URL input.
   - Added end-to-end upload/serve/XMLTV/reset test in `tests/endpoints.test.ts`.
+
+## 2026-12-11 — GHCR Auto-Publish Workflow & Unraid Update Tracking
+- **Agent:** Antigravity
+- **Summary of changes:**
+  - Added `.github/workflows/docker-publish.yml` to run typecheck + Vitest and automatically build & push `ghcr.io/swamp2k/flowtube:latest` (plus `sha-*` and semver tags) on every push to `main`.
+  - Added OCI + Unraid WebUI labels to `Dockerfile` and switched `docker-compose.yml` from local `build: .` to `image: ghcr.io/swamp2k/flowtube:latest` so Unraid's Docker page automatically detects updates ("up-to-date" / "apply update").
