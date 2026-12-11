@@ -14,6 +14,18 @@ function channelTvgId(ch: TvChannelRow): string {
   return `flowtube.${ch.channel_number}`;
 }
 
+function resolveChannelLogoUrl(logoUrl: string | null, channelId: number, baseUrl: string): string {
+  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const trimmed = logoUrl?.trim() ?? '';
+  if (trimmed) {
+    if (trimmed.startsWith('/')) {
+      return cleanBase ? `${cleanBase}${trimmed}` : trimmed;
+    }
+    return trimmed;
+  }
+  return cleanBase ? `${cleanBase}/art/channel/${channelId}.png` : '';
+}
+
 /**
  * Generate M3U playlist for Jellyfin / IPTV clients (/playlist.m3u).
  */
@@ -25,7 +37,7 @@ export function generateM3u(db: DB, baseUrl: string): string {
   const lines: string[] = [`#EXTM3U x-tvg-url="${baseUrl}/epg.xml"`];
   for (const ch of channels) {
     const tvgId = channelTvgId(ch);
-    const logoUrl = ch.logo_url || `${baseUrl}/art/channel/${ch.id}.png`;
+    const logoUrl = resolveChannelLogoUrl(ch.logo_url, ch.id, baseUrl);
     const logoAttr = logoUrl ? ` tvg-logo="${logoUrl.replace(/"/g, '')}"` : '';
     const safeName = ch.name.replace(/[\r\n,]/g, ' ');
     lines.push(
@@ -63,7 +75,7 @@ export function generateXmltv(db: DB, baseUrl?: string): string {
 
   for (const ch of channels) {
     const id = channelTvgId(ch);
-    const channelIcon = ch.logo_url || (normalizedBase ? `${normalizedBase}/art/channel/${ch.id}.png` : '');
+    const channelIcon = resolveChannelLogoUrl(ch.logo_url, ch.id, normalizedBase);
     out.push(`  <channel id="${escapeXml(id)}">`);
     out.push(`    <display-name>${escapeXml(ch.name)}</display-name>`);
     out.push(`    <display-name>${ch.channel_number}</display-name>`);

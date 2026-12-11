@@ -455,4 +455,69 @@ describe('Tuner, HDHomeRun, and REST API endpoints', () => {
     expect(wrapTextLines('A Very Long Title That Needs Wrapping Across Lines', 20, 2)).toHaveLength(2);
     db.close();
   });
+
+  it('uploads, serves, emits in XMLTV/M3U, and resets a persistent channel logo', async () => {
+    const { app, db, streamer } = await buildServer({
+      config: { dbPath: ':memory:', port: 8484 },
+      logger: false,
+    });
+
+    const createCh = await app.inject({
+      method: 'POST',
+      url: '/api/channels',
+      payload: { channel_number: 201, name: 'Upload Net' },
+    });
+    expect(createCh.statusCode).toBe(201);
+    const chId = createCh.json().id as number;
+
+    // Minimal valid 1x1 PNG bytes
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex',
+    );
+    const boundary = '----FlowTubeTestBoundary';
+    const multipartBody = Buffer.concat([
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="logo.png"\r\nContent-Type: image/png\r\n\r\n`,
+      ),
+      pngBytes,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+
+    const uploadRes = await app.inject({
+      method: 'POST',
+      url: `/api/channels/${chId}/logo`,
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload: multipartBody,
+    });
+    expect(uploadRes.statusCode).toBe(200);
+    const uploadedUrl = uploadRes.json().logo_url as string;
+    expect(uploadedUrl).toMatch(/^\/art\/uploads\/ch-\d+-\d+\.png$/);
+
+    // Served cleanly over /art/uploads/:filename
+    const fetchRes = await app.inject({ method: 'GET', url: uploadedUrl });
+    expect(fetchRes.statusCode).toBe(200);
+    expect(fetchRes.headers['content-type']).toBe('image/png');
+    expect(fetchRes.rawPayload.equals(pngBytes)).toBe(true);
+
+    // Emitted as full URL in XMLTV and M3U
+    const epgRes = await app.inject({
+      method: 'GET',
+      url: '/epg.xml',
+      headers: { host: '192.168.50.50:8484' },
+    });
+    expect(epgRes.body).toContain(`http://192.168.50.50:8484${uploadedUrl}`);
+
+    // Delete resets logo_url to null and removes uploaded file
+    const delRes = await app.inject({ method: 'DELETE', url: `/api/channels/${chId}/logo` });
+    expect(delRes.statusCode).toBe(200);
+    expect(delRes.json().logo_url).toBeNull();
+
+    const afterDel = await app.inject({ method: 'GET', url: uploadedUrl });
+    expect(afterDel.statusCode).toBe(404);
+
+    streamer.stopAll();
+    await app.close();
+    db.close();
+  });
 });

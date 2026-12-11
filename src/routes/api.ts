@@ -1,4 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import type { AppConfig } from '../config.js';
 import type { DB, DaypartRow, ScheduleSlotRow, TvChannelRow, YoutubeSourceRow } from '../db/index.js';
 import { getSettings, updateSettings, type AppSettings } from '../services/settings.js';
 import { reevaluateAllVideos } from '../services/bouncer.js';
@@ -36,13 +39,21 @@ import {
   testPlexConnection,
 } from '../services/plex.js';
 import type { StreamManager } from '../services/streamer.js';
+import {
+  ALLOWED_LOGO_MIME_TYPES,
+  MAX_LOGO_UPLOAD_BYTES,
+  removeChannelLogoFiles,
+  resolveLogosDir,
+} from '../services/posters.js';
 import { toSqliteIso } from '../utils/time.js';
 
 export function registerApiRoutes(
   app: FastifyInstance,
   db: DB,
   streamer: StreamManager,
+  config?: Pick<AppConfig, 'dbPath' | 'cacheDir'>,
 ): void {
+  const logosDir = resolveLogosDir(config ?? { dbPath: ':memory:', cacheDir: '/tmp/flowtube-cache' });
   // Health check
   app.get('/api/health', async () => ({ ok: true, time: new Date().toISOString() }));
 
@@ -461,8 +472,67 @@ export function registerApiRoutes(
 
   app.delete<{ Params: { id: string } }>('/api/channels/:id', async (req) => {
     const id = Number(req.params.id);
+    removeChannelLogoFiles(logosDir, id);
     db.prepare('DELETE FROM tv_channels WHERE id = ?').run(id);
     return { deleted: true };
+  });
+
+  // Upload a persistent channel logo image (PNG, JPG, WebP, GIF, SVG — max 2 MB)
+  app.post<{ Params: { id: string } }>('/api/channels/:id/logo', async (req, reply) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT id FROM tv_channels WHERE id = ?').get(id) as
+      | { id: number }
+      | undefined;
+    if (!existing) return reply.code(404).send({ error: 'Channel not found' });
+
+    const file = await req.file({ limits: { fileSize: MAX_LOGO_UPLOAD_BYTES } });
+    if (!file) {
+      return reply.code(400).send({ error: 'No image file uploaded (expected multipart field)' });
+    }
+
+    const ext = ALLOWED_LOGO_MIME_TYPES[file.mimetype];
+    if (!ext) {
+      // Drain stream so connection closes cleanly
+      await file.toBuffer().catch(() => {});
+      return reply.code(400).send({
+        error: `Unsupported image type "${file.mimetype}". Allowed: PNG, JPEG, WebP, GIF, SVG.`,
+      });
+    }
+
+    let buf: Buffer;
+    try {
+      buf = await file.toBuffer();
+    } catch {
+      return reply.code(413).send({ error: 'Logo file is too large (max 2 MB).' });
+    }
+
+    if (buf.byteLength === 0) {
+      return reply.code(400).send({ error: 'Uploaded file is empty.' });
+    }
+    if (buf.byteLength > MAX_LOGO_UPLOAD_BYTES) {
+      return reply.code(413).send({ error: 'Logo file is too large (max 2 MB).' });
+    }
+
+    removeChannelLogoFiles(logosDir, id);
+    const filename = `ch-${id}-${Date.now()}.${ext}`;
+    fs.writeFileSync(path.join(logosDir, filename), buf);
+
+    const logoUrl = `/art/uploads/${filename}`;
+    db.prepare('UPDATE tv_channels SET logo_url = ? WHERE id = ?').run(logoUrl, id);
+    return { ok: true, logo_url: logoUrl };
+  });
+
+  // Remove uploaded/custom channel logo and revert to auto-generated broadcast badge
+  app.delete<{ Params: { id: string } }>('/api/channels/:id/logo', async (req, reply) => {
+    const id = Number(req.params.id);
+    const existing = db.prepare('SELECT id FROM tv_channels WHERE id = ?').get(id) as
+      | { id: number }
+      | undefined;
+    if (!existing) return reply.code(404).send({ error: 'Channel not found' });
+
+    removeChannelLogoFiles(logosDir, id);
+    db.prepare('UPDATE tv_channels SET logo_url = NULL WHERE id = ?').run(id);
+    return { ok: true, logo_url: null };
   });
 
   // Per-channel Dayparts

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Plus, Trash2, Save, Clock, Film, Sparkles } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Plus, Trash2, Save, Clock, Film, Sparkles, Upload, RotateCcw } from 'lucide-react';
 import { api } from '../api';
 import { DirectorPanel } from './DirectorPanel';
 import type { PostPrimeSource, TvChannel, YoutubeSource } from '../types';
@@ -282,6 +282,9 @@ function ChannelEditor(props: {
   const [name, setName] = useState(channel.name);
   const [channelNumber, setChannelNumber] = useState(String(channel.channel_number));
   const [logoUrl, setLogoUrl] = useState(channel.logo_url ?? '');
+  const [logoBusy, setLogoBusy] = useState(false);
+  const [logoError, setLogoError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [enabled, setEnabled] = useState(Boolean(channel.enabled));
   const [rewriteTitles, setRewriteTitles] = useState(Boolean(channel.rewrite_titles));
   const [loopPool, setLoopPool] = useState(channel.loop_pool !== 0);
@@ -299,6 +302,43 @@ function ChannelEditor(props: {
   const toggleSource = (id: number) => {
     setSourceIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
+
+  const handleLogoUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setLogoBusy(true);
+    setLogoError(null);
+    try {
+      const res = await api.uploadChannelLogo(channel.id, file);
+      setLogoUrl(res.logo_url);
+    } catch (err) {
+      let msg = err instanceof Error ? err.message : 'Logo upload failed';
+      try {
+        const parsed = JSON.parse(msg) as { error?: string };
+        if (parsed.error) msg = parsed.error;
+      } catch {
+        // plain string
+      }
+      setLogoError(msg);
+    } finally {
+      setLogoBusy(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleResetLogo = async () => {
+    setLogoBusy(true);
+    setLogoError(null);
+    try {
+      await api.deleteChannelLogo(channel.id);
+      setLogoUrl('');
+    } catch (err) {
+      setLogoError(err instanceof Error ? err.message : 'Reset failed');
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const previewLogoSrc = logoUrl.trim() || `/art/channel/${channel.id}.png`;
 
   const save = () => {
     const post_prime_config =
@@ -365,15 +405,56 @@ function ChannelEditor(props: {
         </div>
       </div>
 
-      <div>
-        <label className="block text-xs text-slate-400">Channel Logo URL (optional)</label>
-        <input
-          type="text"
-          value={logoUrl}
-          onChange={(e) => setLogoUrl(e.target.value)}
-          placeholder="https://..."
-          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200"
-        />
+      <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/50 p-3.5">
+        <label className="block text-xs font-medium text-slate-300">Channel Logo</label>
+        <div className="flex flex-wrap items-center gap-3">
+          <img
+            src={previewLogoSrc}
+            alt={`${name} logo preview`}
+            className="h-14 w-24 shrink-0 rounded-lg border border-slate-700 bg-slate-900 object-contain p-1"
+          />
+          <div className="flex-1 min-w-[200px] space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+                className="hidden"
+                onChange={(e) => void handleLogoUpload(e.target.files?.[0])}
+              />
+              <button
+                type="button"
+                disabled={logoBusy}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {logoBusy ? 'Uploading…' : 'Upload Image'}
+              </button>
+              {logoUrl.trim() && (
+                <button
+                  type="button"
+                  disabled={logoBusy}
+                  onClick={() => void handleResetLogo()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-400 hover:bg-slate-800 hover:text-slate-200 disabled:opacity-50"
+                  title="Revert to auto-generated broadcast badge"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset to Auto
+                </button>
+              )}
+              <span className="text-[11px] text-slate-500">PNG, JPG, WebP, GIF, or SVG (max 2 MB)</span>
+            </div>
+            <input
+              type="text"
+              value={logoUrl}
+              onChange={(e) => setLogoUrl(e.target.value)}
+              placeholder="Or paste an external logo URL (leave blank for auto-generated badge)"
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500"
+            />
+          </div>
+        </div>
+        {logoError && <div className="text-xs text-rose-400">{logoError}</div>}
       </div>
 
       {/* Curation & Broadcast Rules */}

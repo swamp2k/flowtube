@@ -66,6 +66,21 @@ export const api = {
     request<TvChannel>(`/api/channels/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteChannel: (id: number) =>
     request<{ deleted: boolean }>(`/api/channels/${id}`, { method: 'DELETE' }),
+  uploadChannelLogo: async (id: number, file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch(`/api/channels/${id}/logo`, {
+      method: 'POST',
+      body: form,
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(text || `Upload failed (${res.status})`);
+    }
+    return (await res.json()) as { ok: true; logo_url: string };
+  },
+  deleteChannelLogo: (id: number) =>
+    request<{ ok: true; logo_url: null }>(`/api/channels/${id}/logo`, { method: 'DELETE' }),
 
   addDaypart: (channelId: number, payload: Record<string, unknown>) =>
     request(`/api/channels/${channelId}/dayparts`, { method: 'POST', body: JSON.stringify(payload) }),

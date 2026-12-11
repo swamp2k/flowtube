@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { DB, TvChannelRow } from '../db/index.js';
 import type { AppConfig } from '../config.js';
@@ -10,7 +12,7 @@ import {
   generateXmltv,
 } from '../services/epg.js';
 import type { StreamManager } from '../services/streamer.js';
-import { PosterService } from '../services/posters.js';
+import { LOGO_EXT_CONTENT_TYPES, PosterService, resolveLogosDir } from '../services/posters.js';
 
 function resolveBaseUrl(req: FastifyRequest, config: AppConfig): string {
   if (config.hostUrl) return config.hostUrl;
@@ -67,6 +69,26 @@ export function registerTunerRoutes(
     reply.header('Content-Type', 'image/png');
     reply.header('Cache-Control', 'public, max-age=86400');
     return reply.send(buf);
+  });
+
+  // User-uploaded persistent channel logos (/art/uploads/:filename)
+  app.get<{ Params: { filename: string } }>('/art/uploads/:filename', async (req, reply) => {
+    const filename = req.params.filename;
+    if (!/^[a-zA-Z0-9._-]+$/.test(filename) || filename.includes('..')) {
+      return reply.code(400).send({ error: 'Invalid filename' });
+    }
+    const ext = path.extname(filename).toLowerCase();
+    const contentType = LOGO_EXT_CONTENT_TYPES[ext];
+    if (!contentType) {
+      return reply.code(404).send({ error: 'Unsupported file type' });
+    }
+    const filePath = path.join(resolveLogosDir(config), filename);
+    if (!fs.existsSync(filePath)) {
+      return reply.code(404).send({ error: 'Logo not found' });
+    }
+    reply.header('Content-Type', contentType);
+    reply.header('Cache-Control', 'public, max-age=86400');
+    return reply.send(fs.readFileSync(filePath));
   });
 
   // Auto-generated 2:3 TV show & off-air/maintenance posters (600x900 JPEG)

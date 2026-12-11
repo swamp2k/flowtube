@@ -38,7 +38,7 @@ export async function buildServer(options?: {
   await app.register(multipart);
 
   registerTunerRoutes(app, db, config, streamer);
-  registerApiRoutes(app, db, streamer);
+  registerApiRoutes(app, db, streamer, config);
 
   // Serve built React Web UI if present
   const webDist = path.resolve(__dirname, '../web/dist');
@@ -53,6 +53,7 @@ export async function buildServer(options?: {
       if (
         req.url.startsWith('/api/') ||
         req.url.startsWith('/stream/') ||
+        req.url.startsWith('/art/') ||
         req.url === '/playlist.m3u' ||
         req.url === '/epg.xml'
       ) {

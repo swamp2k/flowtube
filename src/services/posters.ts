@@ -3,9 +3,62 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import type { AppConfig } from '../config.js';
 import { DEFAULT_FONT_PATH, escapeDrawtext, resolveFontPath } from './streamer.js';
 
 const execFileAsync = promisify(execFile);
+
+export const ALLOWED_LOGO_MIME_TYPES: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/svg+xml': 'svg',
+};
+
+export const LOGO_EXT_CONTENT_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+};
+
+export const MAX_LOGO_UPLOAD_BYTES = 2 * 1024 * 1024; // 2 MB
+
+/**
+ * Resolve persistent directory for user-uploaded channel logos.
+ * Stored alongside SQLite DB (e.g. /data/logos) so uploads survive container rebuilds.
+ */
+export function resolveLogosDir(config: Pick<AppConfig, 'dbPath' | 'cacheDir'>): string {
+  const dir =
+    config.dbPath && config.dbPath !== ':memory:'
+      ? path.join(path.dirname(path.resolve(config.dbPath)), 'logos')
+      : path.join(config.cacheDir, 'logos');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/**
+ * Remove any previously uploaded logo files for a channel.
+ */
+export function removeChannelLogoFiles(logosDir: string, channelId: number): void {
+  const prefix = `ch-${channelId}-`;
+  try {
+    for (const entry of fs.readdirSync(logosDir)) {
+      if (entry.startsWith(prefix)) {
+        try {
+          fs.unlinkSync(path.join(logosDir, entry));
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
 
 /**
  * Distinct 90s/modern broadcast accent colors assigned deterministically by channel number.

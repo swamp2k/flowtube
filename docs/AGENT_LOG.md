@@ -121,3 +121,12 @@
     - `GET /art/poster/:channelId/off_air|maintenance/slate.jpg`: 600×900 (2:3) retro SMPTE color-bar posters so off-air/maintenance slots never appear as blank black boxes in Plex.
   - Updated `src/services/epg.ts` (`generateXmltv`, `generateM3u`) and `src/routes/tuner.ts` to emit these URLs automatically while preserving user-supplied `logo_url` and native Plex/Jellyfin movie posters.
   - Added unit tests in `tests/endpoints.test.ts`.
+
+## 2026-12-11 — Channel Logo Image Upload (Persistent `/data/logos`)
+- **Agent:** Antigravity
+- **Summary of changes:**
+  - Added `POST /api/channels/:id/logo` (multipart upload for PNG/JPG/WebP/GIF/SVG up to 2 MB) and `DELETE /api/channels/:id/logo` (revert to auto-generated badge) in `src/routes/api.ts`.
+  - Stored uploaded logos persistently alongside the SQLite DB (`/data/logos` in Docker) and served them at `GET /art/uploads/:filename` in `src/routes/tuner.ts`.
+  - Updated `src/services/epg.ts` to resolve relative `/art/uploads/...` paths against `baseUrl` in both M3U and XMLTV.
+  - Updated `web/src/components/ChannelsView.tsx` with a live logo preview thumbnail, **Upload Image** button, **Reset to Auto** button, and kept the external URL input.
+  - Added end-to-end upload/serve/XMLTV/reset test in `tests/endpoints.test.ts`.
