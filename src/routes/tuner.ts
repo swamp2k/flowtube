@@ -10,6 +10,7 @@ import {
   generateXmltv,
 } from '../services/epg.js';
 import type { StreamManager } from '../services/streamer.js';
+import { PosterService } from '../services/posters.js';
 
 function resolveBaseUrl(req: FastifyRequest, config: AppConfig): string {
   if (config.hostUrl) return config.hostUrl;
@@ -24,6 +25,8 @@ export function registerTunerRoutes(
   config: AppConfig,
   streamer: StreamManager,
 ): void {
+  const posters = new PosterService(config.cacheDir);
+
   // M3U Playlist (Jellyfin / IPTV)
   app.get('/playlist.m3u', async (req, reply) => {
     const baseUrl = resolveBaseUrl(req, config);
@@ -33,11 +36,134 @@ export function registerTunerRoutes(
   });
 
   // XMLTV 24-hour EPG (Jellyfin & Plex)
-  app.get('/epg.xml', async (_req, reply) => {
-    const body = generateXmltv(db);
+  app.get('/epg.xml', async (req, reply) => {
+    const baseUrl = resolveBaseUrl(req, config);
+    const body = generateXmltv(db, baseUrl);
     reply.header('Content-Type', 'application/xml; charset=utf-8');
     return reply.send(body);
   });
+
+  // Auto-generated broadcast channel logo (400x240 PNG)
+  app.get<{ Params: { channelFile: string } }>('/art/channel/:channelFile', async (req, reply) => {
+    const rawId = req.params.channelFile.replace(/\.png$/i, '');
+    const channelId = Number(rawId);
+    if (!Number.isInteger(channelId) || channelId <= 0) {
+      return reply.code(400).send({ error: 'Invalid channelId' });
+    }
+    const ch = db
+      .prepare('SELECT id, channel_number, name FROM tv_channels WHERE id = ?')
+      .get(channelId) as Pick<TvChannelRow, 'id' | 'channel_number' | 'name'> | undefined;
+    if (!ch) {
+      return reply.code(404).send({ error: 'Channel not found' });
+    }
+
+    const buf = await posters.getChannelLogo({
+      channelNumber: ch.channel_number,
+      channelName: ch.name,
+    });
+    if (!buf) {
+      return reply.code(503).send({ error: 'Channel logo rendering unavailable' });
+    }
+    reply.header('Content-Type', 'image/png');
+    reply.header('Cache-Control', 'public, max-age=86400');
+    return reply.send(buf);
+  });
+
+  // Auto-generated 2:3 TV show & off-air/maintenance posters (600x900 JPEG)
+  app.get<{ Params: { channelId: string; kind: string; file: string } }>(
+    '/art/poster/:channelId/:kind/:file',
+    async (req, reply) => {
+      const channelId = Number(req.params.channelId);
+      if (!Number.isInteger(channelId) || channelId <= 0) {
+        return reply.code(400).send({ error: 'Invalid channelId' });
+      }
+      const ch = db
+        .prepare('SELECT id, channel_number, name, rewrite_titles FROM tv_channels WHERE id = ?')
+        .get(channelId) as
+        | Pick<TvChannelRow, 'id' | 'channel_number' | 'name' | 'rewrite_titles'>
+        | undefined;
+      if (!ch) {
+        return reply.code(404).send({ error: 'Channel not found' });
+      }
+
+      const kind = req.params.kind;
+      const externalId = decodeURIComponent(req.params.file.replace(/\.jpe?g$/i, ''));
+
+      if (kind === 'off_air' || kind === 'maintenance') {
+        const slot = db
+          .prepare(
+            `SELECT description, title FROM schedule_slots
+             WHERE tv_channel_id = ? AND item_type = 'maintenance'
+             ORDER BY id DESC LIMIT 1`,
+          )
+          .get(ch.id) as { description: string | null; title: string } | undefined;
+
+        const buf = await posters.getSlatePoster({
+          channelNumber: ch.channel_number,
+          channelName: ch.name,
+          kind,
+          subtitle: slot?.description || slot?.title || undefined,
+        });
+        if (!buf) {
+          return reply.code(503).send({ error: 'Slate poster rendering unavailable' });
+        }
+        reply.header('Content-Type', 'image/jpeg');
+        reply.header('Cache-Control', 'public, max-age=86400');
+        return reply.send(buf);
+      }
+
+      if (kind === 'youtube') {
+        const video = db
+          .prepare(
+            `SELECT v.title, v.epg_title, v.thumbnail_url, s.name AS creator_name
+             FROM videos v
+             LEFT JOIN youtube_sources s ON s.id = v.youtube_source_id
+             WHERE v.yt_video_id = ?`,
+          )
+          .get(externalId) as
+          | {
+              title: string;
+              epg_title: string | null;
+              thumbnail_url: string | null;
+              creator_name: string | null;
+            }
+          | undefined;
+
+        const slotFallback = !video
+          ? (db
+              .prepare(
+                `SELECT title, thumbnail_url FROM schedule_slots
+                 WHERE tv_channel_id = ? AND external_id = ?
+                 ORDER BY id DESC LIMIT 1`,
+              )
+              .get(ch.id, externalId) as { title: string; thumbnail_url: string | null } | undefined)
+          : undefined;
+
+        const displayTitle = video
+          ? ch.rewrite_titles && video.epg_title
+            ? video.epg_title
+            : video.title
+          : slotFallback?.title || ch.name;
+
+        const buf = await posters.getYoutubeShowPoster({
+          videoId: externalId,
+          channelNumber: ch.channel_number,
+          channelName: ch.name,
+          title: displayTitle,
+          creatorName: video?.creator_name ?? undefined,
+          fallbackThumbUrl: video?.thumbnail_url ?? slotFallback?.thumbnail_url ?? null,
+        });
+        if (!buf) {
+          return reply.code(404).send({ error: 'Poster not available' });
+        }
+        reply.header('Content-Type', 'image/jpeg');
+        reply.header('Cache-Control', 'public, max-age=86400');
+        return reply.send(buf);
+      }
+
+      return reply.code(400).send({ error: 'Unsupported poster kind' });
+    },
+  );
 
   // HDHomeRun Emulation for Plex Live TV & DVR
   app.get('/discover.json', async (req, reply) => {

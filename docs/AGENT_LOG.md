@@ -111,3 +111,13 @@
   - Exposed the **YouTube Stream Quality** selector in `web/src/components/SettingsView.tsx` alongside Hardware Transcoding.
   - Added tests in `tests/endpoints.test.ts`.
 - **Gotchas/Decisions:** Keeping `yt-dlp` format preference and `ffmpeg` output dimensions coupled ensures selecting `1080p` actually delivers 1080p MPEG-TS to Plex without silently downscaling back to 720p, and changing the setting takes effect on the next segment or tune-in with zero container restart.
+
+## 2026-12-11 — Auto-Generated 2:3 TV Posters & Channel Logos for Plex/Jellyfin EPG
+- **Agent:** Antigravity
+- **Summary of changes:**
+  - Added `src/services/posters.ts` (`PosterService`) using `ffmpeg` + `DejaVuSans-Bold.ttf` with disk caching (`<cacheDir>/art`, LRU cap 600) and in-flight deduplication:
+    - `GET /art/channel/:channelId.png`: 400×240 color-coded broadcast channel logo badges for Guide sidebars.
+    - `GET /art/poster/:channelId/youtube/:videoId.jpg`: 600×900 (2:3) portrait TV posters compositing a blurred color-matched full-bleed backdrop, uncropped 16:9 hero thumbnail (fetching `maxresdefault.jpg` first and stripping 4:3 black bars on fallbacks), channel header badge, and wrapped EPG title + creator footer.
+    - `GET /art/poster/:channelId/off_air|maintenance/slate.jpg`: 600×900 (2:3) retro SMPTE color-bar posters so off-air/maintenance slots never appear as blank black boxes in Plex.
+  - Updated `src/services/epg.ts` (`generateXmltv`, `generateM3u`) and `src/routes/tuner.ts` to emit these URLs automatically while preserving user-supplied `logo_url` and native Plex/Jellyfin movie posters.
+  - Added unit tests in `tests/endpoints.test.ts`.

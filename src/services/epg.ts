@@ -25,7 +25,8 @@ export function generateM3u(db: DB, baseUrl: string): string {
   const lines: string[] = [`#EXTM3U x-tvg-url="${baseUrl}/epg.xml"`];
   for (const ch of channels) {
     const tvgId = channelTvgId(ch);
-    const logoAttr = ch.logo_url ? ` tvg-logo="${ch.logo_url.replace(/"/g, '')}"` : '';
+    const logoUrl = ch.logo_url || `${baseUrl}/art/channel/${ch.id}.png`;
+    const logoAttr = logoUrl ? ` tvg-logo="${logoUrl.replace(/"/g, '')}"` : '';
     const safeName = ch.name.replace(/[\r\n,]/g, ' ');
     lines.push(
       `#EXTINF:-1 tvg-id="${tvgId}" tvg-name="${safeName}" tvg-chno="${ch.channel_number}"${logoAttr} group-title="FlowTube",${safeName}`,
@@ -37,8 +38,10 @@ export function generateM3u(db: DB, baseUrl: string): string {
 
 /**
  * Generate XMLTV 24-hour EPG (/epg.xml).
+ * When `baseUrl` is provided, emits auto-generated channel logos and 2:3 show/slate posters.
  */
-export function generateXmltv(db: DB): string {
+export function generateXmltv(db: DB, baseUrl?: string): string {
+  const normalizedBase = baseUrl ? baseUrl.replace(/\/+$/, '') : '';
   const channels = db
     .prepare('SELECT * FROM tv_channels WHERE enabled = 1 ORDER BY channel_number ASC')
     .all() as TvChannelRow[];
@@ -60,11 +63,12 @@ export function generateXmltv(db: DB): string {
 
   for (const ch of channels) {
     const id = channelTvgId(ch);
+    const channelIcon = ch.logo_url || (normalizedBase ? `${normalizedBase}/art/channel/${ch.id}.png` : '');
     out.push(`  <channel id="${escapeXml(id)}">`);
     out.push(`    <display-name>${escapeXml(ch.name)}</display-name>`);
     out.push(`    <display-name>${ch.channel_number}</display-name>`);
-    if (ch.logo_url) {
-      out.push(`    <icon src="${escapeXml(ch.logo_url)}" />`);
+    if (channelIcon) {
+      out.push(`    <icon src="${escapeXml(channelIcon)}" />`);
     }
     out.push('  </channel>');
   }
@@ -80,8 +84,17 @@ export function generateXmltv(db: DB): string {
     if (s.description) {
       out.push(`    <desc lang="en">${escapeXml(s.description.slice(0, 1000))}</desc>`);
     }
-    if (s.thumbnail_url) {
-      out.push(`    <icon src="${escapeXml(s.thumbnail_url)}" />`);
+    let iconUrl = s.thumbnail_url ?? '';
+    if (normalizedBase) {
+      if (s.item_type === 'youtube') {
+        iconUrl = `${normalizedBase}/art/poster/${s.tv_channel_id}/youtube/${encodeURIComponent(s.external_id)}.jpg`;
+      } else if (s.item_type === 'maintenance') {
+        const kind = s.external_id === 'off_air' ? 'off_air' : 'maintenance';
+        iconUrl = `${normalizedBase}/art/poster/${s.tv_channel_id}/${kind}/slate.jpg`;
+      }
+    }
+    if (iconUrl) {
+      out.push(`    <icon src="${escapeXml(iconUrl)}" />`);
     }
     const category =
       s.item_type === 'jellyfin_movie' || s.item_type === 'plex_movie'

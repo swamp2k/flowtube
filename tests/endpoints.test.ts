@@ -2,6 +2,13 @@ import { EventEmitter } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { buildServer } from '../src/index.js';
+import {
+  buildChannelLogoFfmpegArgs,
+  buildShowPosterFfmpegArgs,
+  buildSlatePosterFfmpegArgs,
+  wrapTextLines,
+} from '../src/services/posters.js';
+import { generateXmltv } from '../src/services/epg.js';
 import { openDatabase } from '../src/db/index.js';
 import {
   buildBumperFfmpegArgs,
@@ -378,6 +385,74 @@ describe('Tuner, HDHomeRun, and REST API endpoints', () => {
 
     streamer.stopAll();
     await app.close();
+    db.close();
+  });
+
+  it('emits auto-generated 2:3 show/slate posters and channel logos in XMLTV and builds valid ffmpeg art pipelines', () => {
+    const db = openDatabase(':memory:');
+    db.prepare("INSERT INTO tv_channels (channel_number, name) VALUES (101, 'Tech Pulse')").run();
+    db.prepare(
+      "INSERT INTO tv_channels (channel_number, name, logo_url) VALUES (102, 'Custom Net', 'https://cdn.example.com/custom.png')",
+    ).run();
+
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO schedule_slots (tv_channel_id, item_type, external_id, title, description, thumbnail_url, start_time, end_time, duration_sec)
+       VALUES
+         (1, 'youtube', 'ytDemo123', 'Deep Dive GPU Test', 'Desc', 'https://i.ytimg.com/vi/ytDemo123/hqdefault.jpg', ?, ?, 600),
+         (1, 'maintenance', 'off_air', 'Tech Pulse — Off Air', 'Returns at 20:00.', NULL, ?, ?, 3600),
+         (2, 'plex_movie', '999', 'Blade Runner', 'Movie', 'http://plex/poster.jpg', ?, ?, 7200)`,
+    ).run(
+      new Date(now).toISOString(),
+      new Date(now + 600_000).toISOString(),
+      new Date(now + 600_000).toISOString(),
+      new Date(now + 4_200_000).toISOString(),
+      new Date(now).toISOString(),
+      new Date(now + 7_200_000).toISOString(),
+    );
+
+    const xml = generateXmltv(db, 'http://192.168.50.50:8484');
+    // Auto-generated channel logo when logo_url is unset; custom logo preserved
+    expect(xml).toContain('http://192.168.50.50:8484/art/channel/1.png');
+    expect(xml).toContain('https://cdn.example.com/custom.png');
+    // 2:3 YouTube poster & SMPTE off-air poster; native Plex movie poster preserved
+    expect(xml).toContain('http://192.168.50.50:8484/art/poster/1/youtube/ytDemo123.jpg');
+    expect(xml).toContain('http://192.168.50.50:8484/art/poster/1/off_air/slate.jpg');
+    expect(xml).toContain('http://plex/poster.jpg');
+
+    const logoArgs = buildChannelLogoFfmpegArgs({
+      channelNumber: 101,
+      channelName: 'Tech Pulse',
+      fontPath: null,
+    });
+    expect(logoArgs.join(' ')).toContain('color=c=0x0f172a:s=400x240:d=1');
+    expect(logoArgs).toContain('png');
+
+    const showArgs = buildShowPosterFfmpegArgs({
+      inputImagePath: '/tmp/in.jpg',
+      channelNumber: 101,
+      channelName: 'Tech Pulse',
+      title: 'Deep Dive GPU Test',
+      creatorName: 'Hardware Lab',
+      crop4x3To16x9: true,
+      fontPath: null,
+    });
+    const fc = showArgs[showArgs.indexOf('-filter_complex') + 1];
+    expect(fc).toContain('crop=iw:iw*9/16');
+    expect(fc).toContain('scale=600:900:force_original_aspect_ratio=increase,crop=600:900,gblur=sigma=26');
+    expect(fc).toContain('scale=560:315:force_original_aspect_ratio=decrease');
+    expect(fc).toContain('overlay=20:260');
+
+    const slateArgs = buildSlatePosterFfmpegArgs({
+      channelNumber: 101,
+      channelName: 'Tech Pulse',
+      kind: 'off_air',
+      subtitle: 'Returns at 20:00.',
+      fontPath: null,
+    });
+    expect(slateArgs.join(' ')).toContain('smptehdbars=size=600x900:rate=1:duration=1');
+
+    expect(wrapTextLines('A Very Long Title That Needs Wrapping Across Lines', 20, 2)).toHaveLength(2);
     db.close();
   });
 });
