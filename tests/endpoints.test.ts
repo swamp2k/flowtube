@@ -6,6 +6,7 @@ import { openDatabase } from '../src/db/index.js';
 import {
   buildBumperFfmpegArgs,
   buildFfmpegArgs,
+  buildYoutubeFormatSelector,
   escapeDrawtext,
   resolveEffectiveHwAccel,
   StreamManager,
@@ -280,6 +281,103 @@ describe('Tuner, HDHomeRun, and REST API endpoints', () => {
 
     expect(resolvedIds).toEqual(['initVid01']);
     streamer.stopAll();
+    db.close();
+  });
+
+  it('persists yt_stream_quality setting and applies matching yt-dlp & ffmpeg profiles (480p / 720p / 1080p)', async () => {
+    const { app, db, streamer } = await buildServer({
+      config: { dbPath: ':memory:', port: 8484 },
+      logger: false,
+    });
+
+    const initial = await app.inject({ method: 'GET', url: '/api/settings' });
+    expect(initial.statusCode).toBe(200);
+    expect(initial.json().yt_stream_quality).toBe('720p');
+
+    const updated = await app.inject({
+      method: 'PUT',
+      url: '/api/settings',
+      payload: { yt_stream_quality: '1080p' },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().yt_stream_quality).toBe('1080p');
+
+    expect(buildYoutubeFormatSelector('4k')).toContain('height<=2160');
+    expect(buildYoutubeFormatSelector('1440p')).toContain('height<=1440');
+    expect(buildYoutubeFormatSelector('1080p')).toContain('height<=1080');
+    expect(buildYoutubeFormatSelector('720p')).toContain('height<=720');
+    expect(buildYoutubeFormatSelector('480p')).toContain('height<=480');
+
+    const slot = {
+      id: 1,
+      tv_channel_id: 1,
+      item_type: 'youtube' as const,
+      external_id: 'vidQuality1',
+      title: 'Quality Test',
+      description: '',
+      thumbnail_url: null,
+      start_time: '2026-01-01T00:00:00.000Z',
+      end_time: '2026-01-01T00:10:00.000Z',
+      duration_sec: 600,
+    };
+
+    const args4k = buildFfmpegArgs({
+      slot,
+      seekOffsetSec: 0,
+      remainingSec: 600,
+      sourceUrls: ['https://example.com/v4k.webm'],
+      hwAccel: 'nvenc',
+      quality: '4k',
+    });
+    expect(args4k.join(' ')).toContain('scale=3840:2160');
+    expect(args4k.join(' ')).toContain('-b:v 16000k');
+
+    const args1440 = buildFfmpegArgs({
+      slot,
+      seekOffsetSec: 0,
+      remainingSec: 600,
+      sourceUrls: ['https://example.com/v1440.webm'],
+      hwAccel: 'nvenc',
+      quality: '1440p',
+    });
+    expect(args1440.join(' ')).toContain('scale=2560:1440');
+    expect(args1440.join(' ')).toContain('-b:v 10000k');
+
+    const args1080 = buildFfmpegArgs({
+      slot,
+      seekOffsetSec: 0,
+      remainingSec: 600,
+      sourceUrls: ['https://example.com/v1080.mp4'],
+      hwAccel: 'nvenc',
+      quality: '1080p',
+    });
+    expect(args1080.join(' ')).toContain('scale=1920:1080');
+    expect(args1080.join(' ')).toContain('-b:v 6000k');
+
+    const args480 = buildFfmpegArgs({
+      slot,
+      seekOffsetSec: 0,
+      remainingSec: 600,
+      sourceUrls: ['https://example.com/v480.mp4'],
+      hwAccel: 'cpu',
+      quality: '480p',
+    });
+    expect(args480.join(' ')).toContain('scale=854:480');
+    expect(args480.join(' ')).toContain('-b:v 1500k');
+
+    const bumper1080 = buildBumperFfmpegArgs({
+      channelNumber: 101,
+      channelName: 'Tech',
+      nextTitle: 'Next Show',
+      hwAccel: 'nvenc',
+      quality: '1080p',
+      fontPath: null,
+    });
+    expect(bumper1080.join(' ')).toContain('s=1920x1080');
+    expect(bumper1080.join(' ')).toContain('-b:v 6000k');
+
+    streamer.stopAll();
+    await app.close();
     db.close();
   });
 });

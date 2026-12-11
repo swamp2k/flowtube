@@ -2,6 +2,7 @@ import type { DB } from '../db/index.js';
 
 export type VoteBouncerAction = 'block' | 'graveyard' | 'allow';
 export type HwAccelMode = 'auto' | 'nvenc' | 'vaapi' | 'cpu';
+export type StreamQuality = '480p' | '720p' | '1080p' | '1440p' | '4k';
 export type LlmProvider = 'disabled' | 'openai' | 'anthropic' | 'gemini' | 'paseo';
 
 export interface AppSettings {
@@ -16,6 +17,7 @@ export interface AppSettings {
   plex_url: string;
   plex_token: string;
   hw_accel: HwAccelMode;
+  yt_stream_quality: StreamQuality;
   llm_provider: LlmProvider;
   llm_api_key: string;
   llm_base_url: string;
@@ -39,6 +41,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   plex_url: '',
   plex_token: '',
   hw_accel: 'auto',
+  yt_stream_quality: '720p',
   llm_provider: 'disabled',
   llm_api_key: '',
   llm_base_url: '',
@@ -65,6 +68,16 @@ export function getSettings(db: DB): AppSettings {
     hwRaw === 'auto' || hwRaw === 'nvenc' || hwRaw === 'vaapi' || hwRaw === 'cpu'
       ? hwRaw
       : 'auto';
+
+  const qualityRaw = map.get('yt_stream_quality') ?? DEFAULT_SETTINGS.yt_stream_quality;
+  const ytStreamQuality: StreamQuality =
+    qualityRaw === '480p' ||
+    qualityRaw === '720p' ||
+    qualityRaw === '1080p' ||
+    qualityRaw === '1440p' ||
+    qualityRaw === '4k'
+      ? qualityRaw
+      : '720p';
 
   const dbProvider = map.get('llm_provider');
   const llmProvRaw =
@@ -104,6 +117,7 @@ export function getSettings(db: DB): AppSettings {
     plex_url: (map.get('plex_url') ?? '').replace(/\/+$/, ''),
     plex_token: map.get('plex_token') ?? '',
     hw_accel: hwAccel,
+    yt_stream_quality: ytStreamQuality,
     llm_provider: llmProvider,
     llm_api_key: map.get('llm_api_key') || envApiKey,
     llm_base_url: (

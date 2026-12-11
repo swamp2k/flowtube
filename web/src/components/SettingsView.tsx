@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Save, ShieldAlert, Clock, Server, Cpu, Sparkles, Bell, ArrowRight } from 'lucide-react';
 import { api } from '../api';
-import type { AppSettings, HwAccelMode, LlmProvider, RatingsReviewResponse, VoteBouncerAction } from '../types';
+import type {
+  AppSettings,
+  HwAccelMode,
+  LlmProvider,
+  RatingsReviewResponse,
+  StreamQuality,
+  VoteBouncerAction,
+} from '../types';
 
 export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
@@ -404,27 +411,45 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
         )}
       </div>
 
-      {/* Hardware Acceleration */}
+      {/* Hardware Acceleration & Stream Quality */}
       <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
           <Cpu className="h-4 w-4 text-emerald-400" />
-          Hardware Transcoding (GPU Acceleration)
+          Hardware Transcoding &amp; Stream Quality
         </div>
         <p className="text-xs text-slate-400">
-          Offload live MPEG-TS H.264 encoding to your GPU (e.g. NVIDIA Quadro P1000 via NVENC). Automatically falls back to CPU if hardware encoding is unavailable.
+          Offload live MPEG-TS H.264 decoding/encoding to your GPU (e.g. NVIDIA Quadro P1000 via NVDEC/NVENC) and choose the target YouTube source &amp; broadcast resolution.
         </p>
-        <div className="max-w-sm">
-          <label className="block text-xs text-slate-400">Encoder Mode</label>
-          <select
-            value={settings.hw_accel}
-            onChange={(e) => setSettings({ ...settings, hw_accel: e.target.value as HwAccelMode })}
-            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
-          >
-            <option value="auto">Auto (Prefer NVIDIA NVENC → VAAPI → CPU)</option>
-            <option value="nvenc">NVIDIA NVENC (h264_nvenc)</option>
-            <option value="vaapi">VAAPI (/dev/dri/renderD128)</option>
-            <option value="cpu">CPU Only (libx264)</option>
-          </select>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs text-slate-400">Encoder Mode</label>
+            <select
+              value={settings.hw_accel}
+              onChange={(e) => setSettings({ ...settings, hw_accel: e.target.value as HwAccelMode })}
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+            >
+              <option value="auto">Auto (Prefer NVIDIA NVENC → VAAPI → CPU)</option>
+              <option value="nvenc">NVIDIA NVENC (h264_nvenc)</option>
+              <option value="vaapi">VAAPI (/dev/dri/renderD128)</option>
+              <option value="cpu">CPU Only (libx264)</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">YouTube Stream Quality</label>
+            <select
+              value={settings.yt_stream_quality}
+              onChange={(e) =>
+                setSettings({ ...settings, yt_stream_quality: e.target.value as StreamQuality })
+              }
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+            >
+              <option value="480p">480p SD (1.5 Mbps — lowest bandwidth &amp; GPU load)</option>
+              <option value="720p">720p HD (3.5 Mbps — recommended for cable TV)</option>
+              <option value="1080p">1080p Full HD (6.0 Mbps — sharp picture)</option>
+              <option value="1440p">1440p QHD (10 Mbps — prefers VP9, higher load)</option>
+              <option value="4k">4K UHD 2160p (16 Mbps — prefers VP9, highest load)</option>
+            </select>
+          </div>
         </div>
       </div>
 

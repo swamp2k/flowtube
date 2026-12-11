@@ -1,5 +1,6 @@
 export type VoteBouncerAction = 'block' | 'graveyard' | 'allow';
 export type HwAccelMode = 'auto' | 'nvenc' | 'vaapi' | 'cpu';
+export type StreamQuality = '480p' | '720p' | '1080p' | '1440p' | '4k';
 export type LlmProvider = 'disabled' | 'openai' | 'anthropic' | 'gemini' | 'paseo';
 export type PostPrimeSource =
   | 'off'
@@ -21,6 +22,7 @@ export interface AppSettings {
   plex_url: string;
   plex_token: string;
   hw_accel: HwAccelMode;
+  yt_stream_quality: StreamQuality;
   llm_provider: LlmProvider;
   llm_api_key: string;
   llm_base_url: string;

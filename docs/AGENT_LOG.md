@@ -102,3 +102,12 @@
 - **Summary of changes:**
   - Updated `defaultResolveYoutubeUrl()` (`src/services/streamer.ts`) to prefer native 720p H.264/VP9 streams (`height<=720`, avoiding AV1 where possible) to match our 720p30 broadcast spec without CPU downscaling.
   - Enabled CUDA NVDEC (`-hwaccel cuda`) on real program video inputs when `hwAccel === 'nvenc'`, with a two-stage automatic fallback (`NVDEC+NVENC` → `SW decode+NVENC` → `CPU libx264`).
+
+## 2026-12-11 — Configurable YouTube Stream Quality (`480p` / `720p` / `1080p` / `1440p` / `4k`)
+- **Agent:** Antigravity
+- **Summary of changes:**
+  - Added `yt_stream_quality` (`'480p' | '720p' | '1080p' | '1440p' | '4k'`, default `'720p'`) to `src/db/schema.sql`, `src/services/settings.ts`, and `web/src/types.ts`.
+  - Added `getStreamQualitySpec()` and `buildYoutubeFormatSelector()` in `src/services/streamer.ts` so `yt-dlp` source selection (preferring H.264/VP9 over AV1 for Pascal NVDEC) and `ffmpeg` broadcast output (programs, slates, and station ident bumpers) stay matched to the selected resolution and bitrate (`480p` 1.5 Mbps, `720p` 3.5 Mbps, `1080p` 6.0 Mbps, `1440p` 10 Mbps, `4k` 16 Mbps).
+  - Exposed the **YouTube Stream Quality** selector in `web/src/components/SettingsView.tsx` alongside Hardware Transcoding.
+  - Added tests in `tests/endpoints.test.ts`.
+- **Gotchas/Decisions:** Keeping `yt-dlp` format preference and `ffmpeg` output dimensions coupled ensures selecting `1080p` actually delivers 1080p MPEG-TS to Plex without silently downscaling back to 720p, and changing the setting takes effect on the next segment or tune-in with zero container restart.

@@ -6,7 +6,7 @@ import type { DB, ScheduleSlotRow, TvChannelRow } from '../db/index.js';
 import { getCurrentSlot } from './scheduler.js';
 import { buildJellyfinStreamUrl } from './jellyfin.js';
 import { resolvePlexStreamUrl } from './plex.js';
-import { getSettings, type HwAccelMode } from './settings.js';
+import { getSettings, type HwAccelMode, type StreamQuality } from './settings.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -26,7 +26,7 @@ export interface ResolvedStreamSource {
 }
 
 export interface StreamerDeps {
-  resolveYoutubeUrl?: (videoId: string) => Promise<ResolvedStreamSource>;
+  resolveYoutubeUrl?: (videoId: string, quality?: StreamQuality) => Promise<ResolvedStreamSource>;
   resolvePlexUrl?: (ratingKey: string) => Promise<string | null>;
   gracePeriodMs?: number;
   hwCapabilities?: HwCapabilities;
@@ -143,18 +143,61 @@ export function resolveEffectiveHwAccel(mode: HwAccelMode, caps: HwCapabilities)
   return 'cpu';
 }
 
+export interface StreamQualitySpec {
+  width: number;
+  height: number;
+  bitrate: string;
+  maxrate: string;
+  bufsize: string;
+}
+
+export function getStreamQualitySpec(quality: StreamQuality = '720p'): StreamQualitySpec {
+  if (quality === '4k') {
+    return { width: 3840, height: 2160, bitrate: '16000k', maxrate: '20000k', bufsize: '32000k' };
+  }
+  if (quality === '1440p') {
+    return { width: 2560, height: 1440, bitrate: '10000k', maxrate: '12000k', bufsize: '20000k' };
+  }
+  if (quality === '1080p') {
+    return { width: 1920, height: 1080, bitrate: '6000k', maxrate: '7000k', bufsize: '12000k' };
+  }
+  if (quality === '480p') {
+    return { width: 854, height: 480, bitrate: '1500k', maxrate: '2000k', bufsize: '3500k' };
+  }
+  return { width: 1280, height: 720, bitrate: '3500k', maxrate: '4000k', bufsize: '7000k' };
+}
+
+export function buildYoutubeFormatSelector(quality: StreamQuality = '720p'): string {
+  if (quality === '4k') {
+    return 'bestvideo[height<=2160][vcodec!=av01]+bestaudio[ext=m4a]/bestvideo[height<=2160][vcodec!=av01]+bestaudio/bestvideo[height<=2160]+bestaudio/bestvideo[height<=1080][vcodec^=avc]+bestaudio[ext=m4a]/best';
+  }
+  if (quality === '1440p') {
+    return 'bestvideo[height<=1440][vcodec!=av01]+bestaudio[ext=m4a]/bestvideo[height<=1440][vcodec!=av01]+bestaudio/bestvideo[height<=1440]+bestaudio/bestvideo[height<=1080][vcodec^=avc]+bestaudio[ext=m4a]/best';
+  }
+  if (quality === '1080p') {
+    return 'best[height<=1080][ext=mp4]/bestvideo[height<=1080][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=1080][vcodec!=av01]+bestaudio/best[height<=720][ext=mp4]/bestvideo[height<=720]+bestaudio/best';
+  }
+  if (quality === '480p') {
+    return 'best[height<=480][ext=mp4]/bestvideo[height<=480][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=480][vcodec!=av01]+bestaudio/best[height<=720][ext=mp4]/bestvideo[height<=720]+bestaudio/best';
+  }
+  return 'best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=720][vcodec!=av01]+bestaudio/best[height<=1080][ext=mp4]/bestvideo[height<=1080][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best';
+}
+
 /**
  * Resolve raw ad-free YouTube stream URL(s) on demand via yt-dlp (no personal cookies).
- * Prefers native 720p H.264/VP9 (matching our 720p30 broadcast spec and Pascal NVDEC).
+ * Matches the configured stream quality (default 720p) and prefers H.264/non-AV1 for GPU NVDEC.
  */
-export async function defaultResolveYoutubeUrl(videoId: string): Promise<ResolvedStreamSource> {
+export async function defaultResolveYoutubeUrl(
+  videoId: string,
+  quality: StreamQuality = '720p',
+): Promise<ResolvedStreamSource> {
   const { stdout } = await execFileAsync(
     'yt-dlp',
     [
       '--no-playlist',
       '--no-warnings',
       '-f',
-      'best[height<=720][ext=mp4]/bestvideo[height<=720][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=720][vcodec!=av01]+bestaudio/best[height<=1080][ext=mp4]/bestvideo[height<=1080][vcodec^=avc]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best',
+      buildYoutubeFormatSelector(quality),
       '--get-url',
       `https://www.youtube.com/watch?v=${videoId}`,
     ],
@@ -186,8 +229,10 @@ function buildCommonEncodeOutputArgs(params: {
   hwAccel: ActiveHwAccel;
   vfChain: string;
   audioFilter?: string;
+  quality?: StreamQuality;
 }): string[] {
-  const { hwAccel, vfChain, audioFilter } = params;
+  const { hwAccel, vfChain, audioFilter, quality = '720p' } = params;
+  const spec = getStreamQualitySpec(quality);
 
   const videoEncoderArgs =
     hwAccel === 'nvenc'
@@ -205,11 +250,11 @@ function buildCommonEncodeOutputArgs(params: {
           '-rc',
           'cbr',
           '-b:v',
-          '3500k',
+          spec.bitrate,
           '-maxrate',
-          '4000k',
+          spec.maxrate,
           '-bufsize',
-          '7000k',
+          spec.bufsize,
           '-pix_fmt',
           'yuv420p',
           '-g',
@@ -224,11 +269,11 @@ function buildCommonEncodeOutputArgs(params: {
             '-c:v',
             'h264_vaapi',
             '-b:v',
-            '3500k',
+            spec.bitrate,
             '-maxrate',
-            '4000k',
+            spec.maxrate,
             '-bufsize',
-            '7000k',
+            spec.bufsize,
             '-g',
             '60',
           ]
@@ -244,11 +289,11 @@ function buildCommonEncodeOutputArgs(params: {
             '-tune',
             'zerolatency',
             '-b:v',
-            '3500k',
+            spec.bitrate,
             '-maxrate',
-            '4000k',
+            spec.maxrate,
             '-bufsize',
-            '7000k',
+            spec.bufsize,
             '-pix_fmt',
             'yuv420p',
             '-g',
@@ -290,6 +335,7 @@ export function buildBumperFfmpegArgs(params: {
   nextTitle: string;
   durationSec?: number;
   hwAccel?: ActiveHwAccel;
+  quality?: StreamQuality;
   fontPath?: string | null;
 }): string[] {
   const {
@@ -298,8 +344,10 @@ export function buildBumperFfmpegArgs(params: {
     nextTitle,
     durationSec = 5,
     hwAccel = 'cpu',
+    quality = '720p',
     fontPath,
   } = params;
+  const spec = getStreamQualitySpec(quality);
 
   const resolvedFont = resolveFontPath(fontPath);
   const preInputArgs = hwAccel === 'vaapi' ? ['-vaapi_device', '/dev/dri/renderD128'] : [];
@@ -335,7 +383,7 @@ export function buildBumperFfmpegArgs(params: {
     '-f',
     'lavfi',
     '-i',
-    `color=c=0x0b1120:s=1280x720:r=30:d=${durationSec}`,
+    `color=c=0x0b1120:s=${spec.width}x${spec.height}:r=30:d=${durationSec}`,
     '-f',
     'lavfi',
     '-i',
@@ -345,6 +393,7 @@ export function buildBumperFfmpegArgs(params: {
       hwAccel,
       vfChain,
       audioFilter: chimeAudioFilter,
+      quality,
     }),
   ];
 }
@@ -360,6 +409,7 @@ export function buildFfmpegArgs(params: {
   sourceUrls: string[];
   hwAccel?: ActiveHwAccel;
   hwDecode?: boolean;
+  quality?: StreamQuality;
   channelName?: string;
   fontPath?: string | null;
 }): string[] {
@@ -370,9 +420,11 @@ export function buildFfmpegArgs(params: {
     sourceUrls,
     hwAccel = 'cpu',
     hwDecode = hwAccel === 'nvenc',
+    quality = '720p',
     channelName,
     fontPath,
   } = params;
+  const spec = getStreamQualitySpec(quality);
 
   const preInputArgs = hwAccel === 'vaapi' ? ['-vaapi_device', '/dev/dri/renderD128'] : [];
 
@@ -417,7 +469,7 @@ export function buildFfmpegArgs(params: {
       '-f',
       'lavfi',
       '-i',
-      `smptehdbars=size=1280x720:rate=30:duration=${slateDuration}`,
+      `smptehdbars=size=${spec.width}x${spec.height}:rate=30:duration=${slateDuration}`,
       '-f',
       'lavfi',
       '-i',
@@ -426,16 +478,17 @@ export function buildFfmpegArgs(params: {
       ...buildCommonEncodeOutputArgs({
         hwAccel,
         vfChain,
+        quality,
       }),
     ];
   }
 
   // Real program stream (youtube, plex_movie, jellyfin_movie):
-  // Uniform 1280x720@30fps SAR 1:1 + single-pass dynaudnorm audio leveling
+  // Uniform resolution@30fps SAR 1:1 + single-pass dynaudnorm audio leveling
   const programVfChain = buildCombinedVf(
     [
-      'scale=1280:720:force_original_aspect_ratio=decrease',
-      'pad=1280:720:(ow-iw)/2:(oh-ih)/2',
+      `scale=${spec.width}:${spec.height}:force_original_aspect_ratio=decrease`,
+      `pad=${spec.width}:${spec.height}:(ow-iw)/2:(oh-ih)/2`,
       'setsar=1',
       'fps=30',
     ],
@@ -500,6 +553,7 @@ export function buildFfmpegArgs(params: {
       hwAccel,
       vfChain: programVfChain,
       audioFilter: 'dynaudnorm=f=150:g=15',
+      quality,
     }),
   );
   return args;
@@ -538,7 +592,7 @@ interface PrefetchedSlot {
 class ChannelStreamSession {
   readonly channelId: number;
   private readonly db: DB;
-  private readonly resolveYoutubeUrl: (videoId: string) => Promise<ResolvedStreamSource>;
+  private readonly resolveYoutubeUrl: (videoId: string, quality?: StreamQuality) => Promise<ResolvedStreamSource>;
   private readonly resolvePlexUrl: (ratingKey: string) => Promise<string | null>;
   private readonly getActiveHwAccel: () => ActiveHwAccel;
   private readonly gracePeriodMs: number;
@@ -628,10 +682,14 @@ class ChannelStreamSession {
     };
   }
 
-  private async resolveSlotUrls(slot: ScheduleSlotRow): Promise<string[]> {
+  private getStreamQuality(): StreamQuality {
+    return getSettings(this.db).yt_stream_quality;
+  }
+
+  private async resolveSlotUrls(slot: ScheduleSlotRow, quality: StreamQuality): Promise<string[]> {
     if (slot.item_type === 'youtube') {
       try {
-        const resolved = await this.resolveYoutubeUrl(slot.external_id);
+        const resolved = await this.resolveYoutubeUrl(slot.external_id, quality);
         this.db
           .prepare('UPDATE videos SET last_aired_at = CURRENT_TIMESTAMP WHERE yt_video_id = ?')
           .run(slot.external_id);
@@ -727,12 +785,13 @@ class ChannelStreamSession {
 
     const { channelNumber, channelName } = this.getChannelMeta();
     const hwAccel: ActiveHwAccel = forceCpuFallback ? 'cpu' : this.getActiveHwAccel();
+    const quality = this.getStreamQuality();
 
     // Start pre-resolving the upcoming slot's URL in parallel while the 5s ident plays
     if (!forceCpuFallback) {
       this.prefetchedSlot = {
         slotId: upcomingSlot.id,
-        urlsPromise: this.resolveSlotUrls(upcomingSlot),
+        urlsPromise: this.resolveSlotUrls(upcomingSlot, quality),
       };
     }
 
@@ -742,11 +801,12 @@ class ChannelStreamSession {
       nextTitle: upcomingSlot.title,
       durationSec: 5,
       hwAccel,
+      quality,
       fontPath: this.fontPath,
     });
 
     this.logger.info(
-      `Channel ${this.channelId}: playing 5s ident bumper ("UP NEXT: ${upcomingSlot.title}") hw=${hwAccel}`,
+      `Channel ${this.channelId}: playing 5s ident bumper ("UP NEXT: ${upcomingSlot.title}") hw=${hwAccel} quality=${quality}`,
     );
 
     this.spawnSegmentProcess({
@@ -771,6 +831,7 @@ class ChannelStreamSession {
       const now = new Date();
       const slot = getCurrentSlot(this.db, this.channelId, now);
       const { channelName } = this.getChannelMeta();
+      const quality = this.getStreamQuality();
 
       let seekOffsetSec = 0;
       let remainingSec = 60;
@@ -789,7 +850,7 @@ class ChannelStreamSession {
           if (prefetched && prefetched.slotId === slot.id) {
             sourceUrls = await prefetched.urlsPromise;
           } else {
-            sourceUrls = await this.resolveSlotUrls(slot);
+            sourceUrls = await this.resolveSlotUrls(slot, quality);
           }
           if (sourceUrls.length === 0) {
             remainingSec = 15;
@@ -824,12 +885,13 @@ class ChannelStreamSession {
         sourceUrls,
         hwAccel,
         hwDecode,
+        quality,
         channelName,
         fontPath: this.fontPath,
       });
 
       this.logger.info(
-        `Channel ${this.channelId}: starting segment "${slot?.title ?? 'Standby Slate'}" hw=${hwAccel}${hwDecode ? '+cuda_dec' : ''} seek=${seekOffsetSec}s rem=${remainingSec}s`,
+        `Channel ${this.channelId}: starting segment "${slot?.title ?? 'Standby Slate'}" hw=${hwAccel}${hwDecode ? '+cuda_dec' : ''} quality=${quality} seek=${seekOffsetSec}s rem=${remainingSec}s`,
       );
 
       this.spawnSegmentProcess({

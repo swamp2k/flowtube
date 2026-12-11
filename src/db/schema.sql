@@ -20,6 +20,7 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('plex_url', ''),
     ('plex_token', ''),
     ('hw_accel', 'auto'), -- 'auto' | 'nvenc' | 'vaapi' | 'cpu'
+    ('yt_stream_quality', '720p'), -- '480p' | '720p' | '1080p' | '1440p' | '4k'
     ('llm_provider', 'disabled'), -- 'disabled' | 'openai' | 'anthropic' | 'gemini' | 'paseo'
     ('llm_api_key', ''),
     ('llm_base_url', ''),
