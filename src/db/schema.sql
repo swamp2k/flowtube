@@ -29,7 +29,9 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('discord_webhook_url', ''),
     ('flowtube_public_url', ''),
     ('director_last_review_at', ''),
-    ('director_last_attempt_at', '');
+    ('director_last_attempt_at', ''),
+    ('xtream_username', 'flowtube'),
+    ('xtream_password', 'flowtube');
 
 -- Imported YouTube subscriptions (polled via free RSS feeds)
 CREATE TABLE IF NOT EXISTS youtube_sources (

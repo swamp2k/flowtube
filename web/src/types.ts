@@ -32,6 +32,8 @@ export interface AppSettings {
   discord_webhook_url: string;
   flowtube_public_url: string;
   director_last_review_at: string;
+  xtream_username: string;
+  xtream_password: string;
 }
 
 export interface YoutubeSource {

@@ -165,3 +165,11 @@
   - Added regression assertions in `tests/endpoints.test.ts`.
 - **Gotchas/Decisions:**
   - Jellyfin's `M3UTunerHost` sends `HEAD /stream/:channelId` before tuning when `AllowStreamSharing` is enabled. Previously Fastify routed `HEAD` into the hijacked `GET` handler, leaving headers buffered until Jellyfin's 100-second `HttpClient` timeout expired (`HEAD request to check MIME type failed, shared stream disabled`) while also spawning a wasted `ffmpeg` session for 100s.
+
+
+## 2026-12-12 — Xtream Codes API Compatibility (Xbox / Smart TV / IPTV Apps)
+- **Agent:** Antigravity
+- **Summary of changes:**
+  - Added `src/services/xtream.ts` and registered Xtream Codes endpoints in `src/routes/tuner.ts`: `GET/POST /player_api.php` (auth handshake, `get_live_categories`, `get_live_streams`, `get_short_epg`, `get_simple_data_table`, plus empty VOD/Series stubs), `GET /xmltv.php`, `GET /get.php`, and `HEAD/GET /live/:username/:password/:streamId.ts`.
+  - Added `xtream_username` (default `'flowtube'`) and `xtream_password` (default `'flowtube'`, zero length/complexity restrictions; blank accepts any password on LAN) to `src/db/schema.sql`, `src/services/settings.ts`, `web/src/types.ts`, and `web/src/components/SettingsView.tsx`.
+  - Added Xtream Codes API tests in `tests/cable_flow.test.ts`.

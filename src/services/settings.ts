@@ -27,6 +27,8 @@ export interface AppSettings {
   flowtube_public_url: string;
   director_last_review_at: string;
   director_last_attempt_at: string;
+  xtream_username: string;
+  xtream_password: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -51,6 +53,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   flowtube_public_url: '',
   director_last_review_at: '',
   director_last_attempt_at: '',
+  xtream_username: 'flowtube',
+  xtream_password: 'flowtube',
 };
 
 export function getSettings(db: DB): AppSettings {
@@ -138,6 +142,12 @@ export function getSettings(db: DB): AppSettings {
       .replace(/\/+$/, ''),
     director_last_review_at: map.get('director_last_review_at') ?? '',
     director_last_attempt_at: map.get('director_last_attempt_at') ?? '',
+    xtream_username: map.has('xtream_username')
+      ? (map.get('xtream_username') ?? '')
+      : process.env.XTREAM_USERNAME ?? DEFAULT_SETTINGS.xtream_username,
+    xtream_password: map.has('xtream_password')
+      ? (map.get('xtream_password') ?? '')
+      : process.env.XTREAM_PASSWORD ?? DEFAULT_SETTINGS.xtream_password,
   };
 }
 

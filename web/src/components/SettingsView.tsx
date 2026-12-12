@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Save, ShieldAlert, Clock, Server, Cpu, Sparkles, Bell, ArrowRight } from 'lucide-react';
+import { Save, ShieldAlert, Clock, Server, Cpu, Sparkles, Bell, ArrowRight, Tv } from 'lucide-react';
 import { api } from '../api';
 import type {
   AppSettings,
@@ -489,6 +489,43 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
             Test Plex Connection
           </button>
           {plexTest && <span className="text-xs text-slate-300">{plexTest}</span>}
+        </div>
+      </div>
+
+      {/* Xtream Codes API (Xbox / Smart TV / IPTV Apps) */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+          <Tv className="h-4 w-4 text-sky-400" />
+          Xtream Codes API (Xbox / IPTV Apps)
+        </div>
+        <p className="text-xs text-slate-400">
+          Use Server URL{' '}
+          <code className="rounded bg-slate-800 px-1.5 py-0.5 text-sky-300">
+            {typeof window !== 'undefined' ? window.location.origin : 'http://localhost:8484'}
+          </code>{' '}
+          in any Xtream-compatible IPTV app. No password length or complexity requirements — leave the password blank to accept any password on your LAN.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs text-slate-400">Xtream Username</label>
+            <input
+              type="text"
+              value={settings.xtream_username}
+              onChange={(e) => setSettings({ ...settings, xtream_username: e.target.value })}
+              placeholder="flowtube (or blank for any)"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">Xtream Password</label>
+            <input
+              type="text"
+              value={settings.xtream_password}
+              onChange={(e) => setSettings({ ...settings, xtream_password: e.target.value })}
+              placeholder="Any password (or blank to accept anything)"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+            />
+          </div>
         </div>
       </div>
 

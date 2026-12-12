@@ -398,3 +398,78 @@ describe('Cable Flow — /api/epg/guide & /api/stream/:id/prewarm', () => {
     db.close();
   });
 });
+
+describe('Xtream Codes API Compatibility', () => {
+  it('supports auth, configurable simple/blank passwords, categories, streams, EPG, xmltv.php, and HEAD /live', async () => {
+    const { app, db } = await buildServer({
+      config: { dbPath: ':memory:', cacheDir: '/tmp/flowtube-test-cache-xt' },
+      logger: false,
+    });
+
+    // Set a 1-character password with zero complexity requirements
+    updateSettings(db, { xtream_username: 'tv', xtream_password: '1' });
+
+    const chId = Number(
+      db
+        .prepare(
+          `INSERT INTO tv_channels (channel_number, name, enabled, channel_mode, channel_mode_config)
+           VALUES (7, 'News Live', 1, 'youtube_live', '{"video_id":"jfKfPfyJRdk","label":"Live News"}')`,
+        )
+        .run().lastInsertRowid,
+    );
+    await rebuildAllSchedules(db);
+
+    // Wrong password rejected with auth: 0
+    const badAuth = await app.inject({ method: 'GET', url: '/player_api.php?username=tv&password=wrong' });
+    expect(badAuth.statusCode).toBe(200);
+    expect(badAuth.json()).toEqual({ user_info: { auth: 0 } });
+
+    // Correct 1-char password succeeds
+    const goodAuth = await app.inject({ method: 'GET', url: '/player_api.php?username=tv&password=1' });
+    expect(goodAuth.statusCode).toBe(200);
+    const authBody = goodAuth.json() as { user_info: { auth: number; status: string }; server_info: { port: string } };
+    expect(authBody.user_info.auth).toBe(1);
+    expect(authBody.user_info.status).toBe('Active');
+
+    // Categories & Streams
+    const cats = await app.inject({
+      method: 'GET',
+      url: '/player_api.php?username=tv&password=1&action=get_live_categories',
+    });
+    expect(cats.json()).toEqual([{ category_id: '4', category_name: '24/7 Live', parent_id: 0 }]);
+
+    const streams = await app.inject({
+      method: 'GET',
+      url: '/player_api.php?username=tv&password=1&action=get_live_streams',
+    });
+    const streamList = streams.json() as Array<{ stream_id: number; num: number; name: string }>;
+    expect(streamList).toHaveLength(1);
+    expect(streamList[0]).toMatchObject({ stream_id: chId, num: 7, name: 'News Live' });
+
+    // Short EPG (base64 encoded title)
+    const epg = await app.inject({
+      method: 'GET',
+      url: `/player_api.php?username=tv&password=1&action=get_short_epg&stream_id=${chId}`,
+    });
+    const epgBody = epg.json() as { epg_listings: Array<{ title: string }> };
+    expect(epgBody.epg_listings.length).toBeGreaterThan(0);
+    expect(Buffer.from(epgBody.epg_listings[0].title, 'base64').toString('utf8')).toBe('Live News');
+
+    // xmltv.php + HEAD /live/:u/:p/:id.ts
+    const xml = await app.inject({ method: 'GET', url: '/xmltv.php?username=tv&password=1' });
+    expect(xml.statusCode).toBe(200);
+    expect(xml.body).toContain('<tv ');
+
+    const headLive = await app.inject({ method: 'HEAD', url: `/live/tv/1/${chId}.ts` });
+    expect(headLive.statusCode).toBe(200);
+    expect(headLive.headers['content-type']).toBe('video/mp2t');
+
+    // Blank password accepts any credentials
+    updateSettings(db, { xtream_password: '' });
+    const openAuth = await app.inject({ method: 'GET', url: '/player_api.php?username=anyone&password=anything' });
+    expect((openAuth.json() as { user_info: { auth: number } }).user_info.auth).toBe(1);
+
+    await app.close();
+    db.close();
+  });
+});

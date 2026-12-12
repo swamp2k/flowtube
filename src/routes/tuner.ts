@@ -13,6 +13,13 @@ import {
 } from '../services/epg.js';
 import type { StreamManager } from '../services/streamer.js';
 import { LOGO_EXT_CONTENT_TYPES, PosterService, resolveLogosDir } from '../services/posters.js';
+import {
+  buildXtreamAuthResponse,
+  getXtreamEpgListings,
+  getXtreamLiveCategories,
+  getXtreamLiveStreams,
+  verifyXtreamAuth,
+} from '../services/xtream.js';
 
 function resolveBaseUrl(req: FastifyRequest, config: AppConfig): string {
   if (config.hostUrl) return config.hostUrl;
@@ -257,6 +264,141 @@ export function registerTunerRoutes(
         'Transfer-Encoding': 'chunked',
       });
 
+      streamer.attachViewer(channel.id, reply.raw);
+    },
+  );
+
+  // --- Xtream Codes API Compatibility (Xbox / Smart TV / IPTV Apps) ---
+  const handlePlayerApi = async (req: FastifyRequest, reply: import('fastify').FastifyReply) => {
+    const q = {
+      ...((req.query as Record<string, string | undefined>) ?? {}),
+      ...(req.body && typeof req.body === 'object' ? (req.body as Record<string, string | undefined>) : {}),
+    };
+    const username = q.username ?? '';
+    const password = q.password ?? '';
+    const action = q.action ?? '';
+
+    if (!verifyXtreamAuth(db, username, password)) {
+      return reply.code(200).send({ user_info: { auth: 0 } });
+    }
+
+    const baseUrl = resolveBaseUrl(req, config);
+    if (!action) {
+      return reply.send(
+        buildXtreamAuthResponse({
+          baseUrl,
+          username,
+          password,
+          maxConnections: config.tunerCount,
+          activeConnections: streamer.getTotalViewers(),
+        }),
+      );
+    }
+
+    if (action === 'get_live_categories') {
+      return reply.send(getXtreamLiveCategories(db));
+    }
+    if (action === 'get_live_streams') {
+      return reply.send(getXtreamLiveStreams(db, baseUrl, q.category_id));
+    }
+    if (action === 'get_short_epg') {
+      const streamId = Number(q.stream_id);
+      const limit = Number(q.limit) || 4;
+      return reply.send(
+        Number.isInteger(streamId) && streamId > 0
+          ? getXtreamEpgListings(db, streamId, { limit })
+          : { epg_listings: [] },
+      );
+    }
+    if (action === 'get_simple_data_table') {
+      const streamId = Number(q.stream_id);
+      return reply.send(
+        Number.isInteger(streamId) && streamId > 0
+          ? getXtreamEpgListings(db, streamId, { limit: 48 })
+          : { epg_listings: [] },
+      );
+    }
+    if (
+      action === 'get_vod_categories' ||
+      action === 'get_vod_streams' ||
+      action === 'get_series_categories' ||
+      action === 'get_series'
+    ) {
+      return reply.send([]);
+    }
+
+    return reply.send([]);
+  };
+
+  app.get('/player_api.php', handlePlayerApi);
+  app.post('/player_api.php', handlePlayerApi);
+
+  app.get<{ Querystring: { username?: string; password?: string } }>('/xmltv.php', async (req, reply) => {
+    if (!verifyXtreamAuth(db, req.query.username, req.query.password)) {
+      return reply.code(401).send({ error: 'Invalid Xtream credentials' });
+    }
+    const baseUrl = resolveBaseUrl(req, config);
+    const body = generateXmltv(db, baseUrl);
+    reply.header('Content-Type', 'application/xml; charset=utf-8');
+    return reply.send(body);
+  });
+
+  app.get<{ Querystring: { username?: string; password?: string } }>('/get.php', async (req, reply) => {
+    if (!verifyXtreamAuth(db, req.query.username, req.query.password)) {
+      return reply.code(401).send({ error: 'Invalid Xtream credentials' });
+    }
+    const baseUrl = resolveBaseUrl(req, config);
+    const body = generateM3u(db, baseUrl);
+    reply.header('Content-Type', 'audio/x-mpegurl; charset=utf-8');
+    return reply.send(body);
+  });
+
+  // Xtream Live Stream endpoint (/live/:username/:password/:streamId.ts)
+  app.head<{ Params: { username: string; password: string; streamFile: string } }>(
+    '/live/:username/:password/:streamFile',
+    async (req, reply) => {
+      if (!verifyXtreamAuth(db, req.params.username, req.params.password)) {
+        return reply.code(401).send();
+      }
+      const channelId = Number(req.params.streamFile.replace(/\.(ts|m3u8)$/i, ''));
+      if (!Number.isInteger(channelId) || channelId <= 0) {
+        return reply.code(400).send();
+      }
+      const channel = db
+        .prepare('SELECT id FROM tv_channels WHERE id = ? AND enabled = 1')
+        .get(channelId) as Pick<TvChannelRow, 'id'> | undefined;
+      if (!channel) return reply.code(404).send();
+      void streamer.prewarmChannel(channel.id).catch(() => {});
+      reply.header('Content-Type', 'video/mp2t');
+      reply.header('Cache-Control', 'no-cache, no-store');
+      return reply.code(200).send();
+    },
+  );
+
+  app.get<{ Params: { username: string; password: string; streamFile: string } }>(
+    '/live/:username/:password/:streamFile',
+    { exposeHeadRoute: false },
+    async (req, reply) => {
+      if (!verifyXtreamAuth(db, req.params.username, req.params.password)) {
+        return reply.code(401).send({ error: 'Invalid Xtream credentials' });
+      }
+      const channelId = Number(req.params.streamFile.replace(/\.(ts|m3u8)$/i, ''));
+      if (!Number.isInteger(channelId) || channelId <= 0) {
+        return reply.code(400).send({ error: 'Invalid streamId' });
+      }
+      const channel = db
+        .prepare('SELECT * FROM tv_channels WHERE id = ? AND enabled = 1')
+        .get(channelId) as TvChannelRow | undefined;
+      if (!channel) {
+        return reply.code(404).send({ error: 'Channel not found or disabled' });
+      }
+      reply.hijack();
+      reply.raw.writeHead(200, {
+        'Content-Type': 'video/mp2t',
+        'Cache-Control': 'no-cache, no-store',
+        Connection: 'keep-alive',
+        'Transfer-Encoding': 'chunked',
+      });
       streamer.attachViewer(channel.id, reply.raw);
     },
   );
