@@ -186,3 +186,17 @@
   - Previously, `paseo workspace create --background` hid the workspace from UI discovery, but `paseo run` created a normal agent (`background: false`) inside it — causing Paseo to send an "Agent finished" push notification on every YouTube title-rewrite batch. Using `@getpaseo/client` with `background: true` creates a true background agent with zero push notifications.
 - **Next steps:**
   - Push to `main` (or rebuild/update the Docker container on `tower`) so the live FlowTube instance stops sending Paseo notifications.
+
+
+## 2026-12-12 — Fix Web Player Auto-Muting on Channel Switch (`WatchView.tsx`)
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Fixed `WatchView.tsx` (`web/src/components/WatchView.tsx`) so switching channels no longer falsely triggers the muted-autoplay fallback:
+    - Added a `cancelled` flag to the channel player `useEffect` so stale `video.play()` rejections (and `playing`/`ERROR` callbacks) from the previous channel's teardown are ignored.
+    - Narrowed the muted-autoplay fallback to only run on `NotAllowedError` instead of catching all errors (such as `AbortError` when `player.pause()`/`detachMediaElement()` interrupts a pending `play()`).
+    - Separated explicit user mute preference (`userMutedRef`) from temporary browser autoplay fallback (`needsUnmuteHint`), so zapping after an initial autoplay block restores sound automatically while explicit mutes persist across channels.
+    - Removed the redundant `autoPlay` attribute from `<video>` so `startPlayback()` is the single playback initiator.
+- **Gotchas / Decisions:**
+  - Previously, tearing down an `mpegts.js` player during channel switch rejected any pending `video.play()` promise with `AbortError`, and the blanket `catch` block muted the `<video>` element and flipped `muted` state to `true`.
+- **Next steps:**
+  - Commit and push / rebuild Docker image so the live instance picks up the updated web bundle.

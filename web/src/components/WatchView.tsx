@@ -65,6 +65,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerRef = useRef<mpegts.Player | null>(null);
+  const userMutedRef = useRef(false);
   const osdTimerRef = useRef<number | null>(null);
   const digitTimerRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
@@ -152,6 +153,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
     const video = videoRef.current;
     if (!video || !active) return;
 
+    let cancelled = false;
     setConnecting(true);
     setStreamError(null);
 
@@ -194,29 +196,41 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
     player.load();
 
     const startPlayback = async () => {
+      const shouldMute = userMutedRef.current;
+      video.muted = shouldMute;
+      setMuted(shouldMute);
+      if (!shouldMute) setNeedsUnmuteHint(false);
+
       try {
-        video.muted = muted;
         await video.play();
+        if (cancelled) return;
         setNeedsUnmuteHint(false);
-      } catch {
-        // Browser autoplay policy blocked unmuted playback — fall back to muted
-        try {
-          video.muted = true;
-          setMuted(true);
-          setNeedsUnmuteHint(true);
-          await video.play();
-        } catch {
-          // user interaction required
+      } catch (err) {
+        if (cancelled) return;
+        const errName = err instanceof DOMException ? err.name : (err as { name?: string })?.name;
+        // Only fall back to muted playback when browser autoplay policy explicitly blocks unmuted play.
+        // Never mute on AbortError (e.g. channel switch or reload interrupting play()).
+        if (errName === 'NotAllowedError' && !shouldMute) {
+          try {
+            video.muted = true;
+            setMuted(true);
+            setNeedsUnmuteHint(true);
+            await video.play();
+          } catch {
+            // user interaction required
+          }
         }
       }
     };
     void startPlayback();
 
     const onPlaying = () => {
+      if (cancelled) return;
       setConnecting(false);
       setStreamError(null);
     };
     const onError = (_type: string, detail: string) => {
+      if (cancelled) return;
       setStreamError(`Stream interrupted (${detail}). Try zapping or waiting a moment.`);
       setConnecting(false);
     };
@@ -225,6 +239,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
     player.on(mpegts.Events.ERROR, onError);
 
     return () => {
+      cancelled = true;
       video.removeEventListener('playing', onPlaying);
       if (playerRef.current === player) {
         try {
@@ -250,6 +265,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
   const toggleMute = useCallback(() => {
     setMuted((m) => {
       const next = !m;
+      userMutedRef.current = next;
       if (!next) setNeedsUnmuteHint(false);
       return next;
     });
@@ -386,7 +402,6 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
       <video
         ref={videoRef}
         playsInline
-        autoPlay
         onClick={() => flashOsd(4000)}
         className="h-full w-full object-contain bg-black"
       />
