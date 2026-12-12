@@ -184,10 +184,13 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
       },
       {
         enableWorker: true,
+        enableStashBuffer: true,
+        stashInitialSize: 512 * 1024,
         liveBufferLatencyChasing: true,
-        liveBufferLatencyMaxLatency: 1.5,
-        liveBufferLatencyMinRemain: 0.3,
-        enableStashBuffer: false,
+        liveBufferLatencyMaxLatency: 6.0,
+        liveBufferLatencyMinRemain: 2.0,
+        liveSync: false,
+        autoCleanupSourceBuffer: true,
       },
     );
 

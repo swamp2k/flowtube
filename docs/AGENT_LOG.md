@@ -200,3 +200,11 @@
   - Previously, tearing down an `mpegts.js` player during channel switch rejected any pending `video.play()` promise with `AbortError`, and the blanket `catch` block muted the `<video>` element and flipped `muted` state to `true`.
 - **Next steps:**
   - Commit and push / rebuild Docker image so the live instance picks up the updated web bundle.
+
+
+## 2026-12-12 — Relax `mpegts.js` Live Buffer Settings for Smooth Xbox Edge Playback
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Updated `mpegts.createPlayer` options in `web/src/components/WatchView.tsx`: enabled `enableStashBuffer: true` (`stashInitialSize: 512 * 1024`), raised `liveBufferLatencyMaxLatency` from `1.5s` → `6.0s`, raised `liveBufferLatencyMinRemain` from `0.3s` → `2.0s`, set `liveSync: false`, and explicitly enabled `autoCleanupSourceBuffer: true`.
+- **Gotchas / Decisions:**
+  - Server logs confirmed FlowTube's NVENC+CUDA 1080p stream ran cleanly with 0 errors during choppy Xbox Edge playback. Leaving only `0.3s` of remaining buffer (less than one 1s GOP keyframe) with stash buffering disabled caused constrained browsers like Xbox Edge to repeatedly underrun, stall, and get seek-chased back into underrun.
