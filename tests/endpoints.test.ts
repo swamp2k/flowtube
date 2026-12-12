@@ -86,6 +86,19 @@ describe('Tuner, HDHomeRun, and REST API endpoints', () => {
     expect(status.statusCode).toBe(200);
     expect(status.json().channels[0].currentSlot.title).toBe('Smartphone Review');
 
+    // Check HEAD /stream/:channelId (Jellyfin M3UTunerHost MIME probe must not hang or attach a viewer)
+    const headOk = await app.inject({ method: 'HEAD', url: '/stream/1' });
+    expect(headOk.statusCode).toBe(200);
+    expect(headOk.headers['content-type']).toBe('video/mp2t');
+    expect(headOk.body).toBe('');
+    expect(streamer.getTotalViewers()).toBe(0);
+
+    const headMissing = await app.inject({ method: 'HEAD', url: '/stream/999' });
+    expect(headMissing.statusCode).toBe(404);
+
+    const headInvalid = await app.inject({ method: 'HEAD', url: '/stream/not-a-number' });
+    expect(headInvalid.statusCode).toBe(400);
+
     streamer.stopAll();
     await app.close();
     db.close();

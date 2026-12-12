@@ -208,29 +208,56 @@ export function registerTunerRoutes(
     return reply.send(generateHdhrDeviceXml(baseUrl));
   });
 
-  // Lazy On-Demand Stream Proxy (MPEG-TS)
-  app.get<{ Params: { channelId: string } }>('/stream/:channelId', async (req, reply) => {
+  // Fast HEAD probe for IPTV/Jellyfin M3UTunerHost MIME-type checks (avoids 100s hang)
+  app.head<{ Params: { channelId: string } }>('/stream/:channelId', async (req, reply) => {
     const channelId = Number(req.params.channelId);
     if (!Number.isInteger(channelId) || channelId <= 0) {
-      return reply.code(400).send({ error: 'Invalid channelId' });
+      return reply.code(400).send();
     }
 
     const channel = db
-      .prepare('SELECT * FROM tv_channels WHERE id = ? AND enabled = 1')
-      .get(channelId) as TvChannelRow | undefined;
+      .prepare('SELECT id FROM tv_channels WHERE id = ? AND enabled = 1')
+      .get(channelId) as Pick<TvChannelRow, 'id'> | undefined;
 
     if (!channel) {
-      return reply.code(404).send({ error: 'Channel not found or disabled' });
+      return reply.code(404).send();
     }
 
-    reply.hijack();
-    reply.raw.writeHead(200, {
-      'Content-Type': 'video/mp2t',
-      'Cache-Control': 'no-cache, no-store',
-      Connection: 'keep-alive',
-      'Transfer-Encoding': 'chunked',
-    });
+    // Fire-and-forget prewarm so the follow-up GET /stream/:channelId starts faster
+    void streamer.prewarmChannel(channel.id).catch(() => {});
 
-    streamer.attachViewer(channel.id, reply.raw);
+    reply.header('Content-Type', 'video/mp2t');
+    reply.header('Cache-Control', 'no-cache, no-store');
+    return reply.code(200).send();
   });
+
+  // Lazy On-Demand Stream Proxy (MPEG-TS)
+  app.get<{ Params: { channelId: string } }>(
+    '/stream/:channelId',
+    { exposeHeadRoute: false },
+    async (req, reply) => {
+      const channelId = Number(req.params.channelId);
+      if (!Number.isInteger(channelId) || channelId <= 0) {
+        return reply.code(400).send({ error: 'Invalid channelId' });
+      }
+
+      const channel = db
+        .prepare('SELECT * FROM tv_channels WHERE id = ? AND enabled = 1')
+        .get(channelId) as TvChannelRow | undefined;
+
+      if (!channel) {
+        return reply.code(404).send({ error: 'Channel not found or disabled' });
+      }
+
+      reply.hijack();
+      reply.raw.writeHead(200, {
+        'Content-Type': 'video/mp2t',
+        'Cache-Control': 'no-cache, no-store',
+        Connection: 'keep-alive',
+        'Transfer-Encoding': 'chunked',
+      });
+
+      streamer.attachViewer(channel.id, reply.raw);
+    },
+  );
 }

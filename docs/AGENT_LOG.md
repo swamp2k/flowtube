@@ -156,3 +156,12 @@
   - **Built-in `/watch` Couch & Surf Player (`web/src/components/WatchView.tsx`, `web/src/App.tsx`, `src/routes/api.ts`):**
     - Added `GET /api/epg/guide` and `mpegts.js` fullscreen browser player with `↑/↓` zapping, `0–9` direct channel entry, `L` last-channel recall, `G` transparent cable mini-guide, retro OSD banner, touch swipe support, and adjacent-channel pre-warming.
   - Added `tests/cable_flow.test.ts` covering all new functionality.
+
+## 2026-12-12 — Fix Jellyfin M3U 100-Second Tune-In Delay (`HEAD /stream/:channelId`)
+- **Agent:** Antigravity
+- **Summary of changes:**
+  - Added an explicit `HEAD /stream/:channelId` route and set `{ exposeHeadRoute: false }` on `GET /stream/:channelId` in `src/routes/tuner.ts`.
+  - `HEAD /stream/:channelId` now returns `200 OK` immediately with `Content-Type: video/mp2t` and an empty body (and fires `streamer.prewarmChannel(channel.id)` in the background) instead of hijacking the socket and streaming MPEG-TS forever.
+  - Added regression assertions in `tests/endpoints.test.ts`.
+- **Gotchas/Decisions:**
+  - Jellyfin's `M3UTunerHost` sends `HEAD /stream/:channelId` before tuning when `AllowStreamSharing` is enabled. Previously Fastify routed `HEAD` into the hijacked `GET` handler, leaving headers buffered until Jellyfin's 100-second `HttpClient` timeout expired (`HEAD request to check MIME type failed, shared stream disabled`) while also spawning a wasted `ffmpeg` session for 100s.
