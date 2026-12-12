@@ -173,3 +173,16 @@
   - Added `src/services/xtream.ts` and registered Xtream Codes endpoints in `src/routes/tuner.ts`: `GET/POST /player_api.php` (auth handshake, `get_live_categories`, `get_live_streams`, `get_short_epg`, `get_simple_data_table`, plus empty VOD/Series stubs), `GET /xmltv.php`, `GET /get.php`, and `HEAD/GET /live/:username/:password/:streamId.ts`.
   - Added `xtream_username` (default `'flowtube'`) and `xtream_password` (default `'flowtube'`, zero length/complexity restrictions; blank accepts any password on LAN) to `src/db/schema.sql`, `src/services/settings.ts`, `web/src/types.ts`, and `web/src/components/SettingsView.tsx`.
   - Added Xtream Codes API tests in `tests/cable_flow.test.ts`.
+
+
+## 2026-12-12 — Mute Paseo Push Notifications for Background LLM Runs (`@getpaseo/client`)
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Replaced `@getpaseo/cli` subprocess calls in `src/services/llm.ts` with `@getpaseo/client` WebSocket SDK (`createPaseoClient`, `normalizePaseoWsUrl`, `resolvePaseoProviderModel`).
+  - Created ephemeral FlowTube LLM agents with `background: true` (`client.agents.create({ ..., background: true })`), which hides them from tabs/lists and suppresses Paseo's "Agent finished" mobile/desktop push notifications.
+  - Added automatic default-model resolution when `llm_model` is a bare provider name (e.g. `antigravity`), kept `thinkingOptionId: 'low'` for Antigravity, and archived both agent and auto-created background workspace in `finally`.
+  - Removed global `npm install -g @getpaseo/cli` from `Dockerfile` and updated unit tests in `tests/milestone3.test.ts`.
+- **Gotchas / Decisions:**
+  - Previously, `paseo workspace create --background` hid the workspace from UI discovery, but `paseo run` created a normal agent (`background: false`) inside it — causing Paseo to send an "Agent finished" push notification on every YouTube title-rewrite batch. Using `@getpaseo/client` with `background: true` creates a true background agent with zero push notifications.
+- **Next steps:**
+  - Push to `main` (or rebuild/update the Docker container on `tower`) so the live FlowTube instance stops sending Paseo notifications.

@@ -3,7 +3,13 @@ import type { ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
 import { openDatabase, type TuneEventRow, type YoutubeSourceRow } from '../src/db/index.js';
 import { getSettings, updateSettings } from '../src/services/settings.js';
-import { callLlmJson, normalizePaseoHost, testPaseoConnection, type PaseoExecFn } from '../src/services/llm.js';
+import {
+  callLlmJson,
+  normalizePaseoHost,
+  normalizePaseoWsUrl,
+  testPaseoConnection,
+  type PaseoClientFactory,
+} from '../src/services/llm.js';
 import { isYoutubeShort, updateSourceHygieneMetrics } from '../src/services/youtube.js';
 import { StreamManager } from '../src/services/streamer.js';
 import {
@@ -115,7 +121,7 @@ describe('Part A: Milestone 1 & 2 Review Fixes', () => {
     db.close();
   });
 
-  it('supports paseo subscription-backed LLM provider via CLI and cleans up ephemeral agent & workspace', async () => {
+  it('supports paseo subscription-backed LLM provider via silent background agent and cleans up', async () => {
     const db = openDatabase(':memory:');
     updateSettings(db, {
       llm_provider: 'paseo',
@@ -125,62 +131,110 @@ describe('Part A: Milestone 1 & 2 Review Fixes', () => {
     });
 
     expect(normalizePaseoHost('http://192.168.50.50:6767/')).toBe('192.168.50.50:6767');
+    expect(normalizePaseoWsUrl('http://192.168.50.50:6767/')).toBe('ws://192.168.50.50:6767/ws');
+    expect(normalizePaseoWsUrl('192.168.50.50:6767')).toBe('ws://192.168.50.50:6767/ws');
+    expect(normalizePaseoWsUrl('https://paseo.example.com')).toBe('wss://paseo.example.com/ws');
+    expect(normalizePaseoWsUrl('wss://paseo.example.com/ws')).toBe('wss://paseo.example.com/ws');
 
-    const executedCmds: Array<{ args: string[]; env?: Record<string, string> }> = [];
-    const mockPaseoExec: PaseoExecFn = async (args, _timeout, env) => {
-      executedCmds.push({ args, env });
-      if (args.includes('status')) {
-        return JSON.stringify({
-          daemonVersion: '0.18.2',
-          providers: [
-            { provider: 'antigravity', available: true },
-            { provider: 'claude', available: false },
-          ],
-        });
-      }
-      if (args.includes('workspace') && args.includes('create')) {
-        return JSON.stringify({ id: 'wks_ephemeral_1' });
-      }
-      if (args.includes('run')) {
-        return JSON.stringify({ agentId: 'agt_ephemeral_1', status: 'completed' });
-      }
-      if (args.includes('logs')) {
-        return JSON.stringify({
-          agentId: 'agt_ephemeral_1',
-          items: [
-            {
-              type: 'assistant_message',
-              text: 'Here is the JSON:\n```json\n{"vid_1":"Clean TV Title"}\n```',
-            },
-          ],
-        });
-      }
-      return '{}';
+    const createdConfigs: Array<{ url: string; password?: string }> = [];
+    const createdAgents: Array<{
+      provider: string;
+      thinkingOptionId?: string;
+      background?: boolean;
+      title?: string;
+    }> = [];
+    let agentArchived = false;
+    let archivedWorkspaceId = '';
+    let closeCount = 0;
+
+    const mockFactory: PaseoClientFactory = (cfg) => {
+      createdConfigs.push({ url: cfg.url, password: cfg.password });
+      return {
+        async connect() {},
+        async close() {
+          closeCount += 1;
+        },
+        providers: {
+          async listAvailable() {
+            return {
+              providers: [
+                { provider: 'antigravity', available: true },
+                { provider: 'claude', available: false },
+              ],
+            };
+          },
+          async listModels() {
+            return {
+              models: [{ id: 'gemini-4-neon', isDefault: true, isSelectable: true }],
+            };
+          },
+        },
+        agents: {
+          async create(opts) {
+            createdAgents.push({
+              provider: opts.config.provider,
+              thinkingOptionId: opts.config.thinkingOptionId,
+              background: opts.background,
+              title: opts.title,
+            });
+            return {
+              id: 'agt_ephemeral_1',
+              workspaceId: 'wks_ephemeral_1',
+              async waitForFinish() {
+                return {
+                  status: 'idle' as const,
+                  lastMessage: 'Here is the JSON:\n```json\n{"vid_1":"Clean TV Title"}\n```',
+                };
+              },
+              async archive() {
+                agentArchived = true;
+              },
+            };
+          },
+        },
+        workspaces: {
+          async archive(wsId: string) {
+            archivedWorkspaceId = wsId;
+          },
+        },
+      };
     };
 
-    const status = await testPaseoConnection('http://192.168.50.50:6767', 'my-paseo-pass', mockPaseoExec);
-    expect(status).toEqual({ ok: true, daemonVersion: '0.18.2', providers: ['antigravity'] });
+    const status = await testPaseoConnection('http://192.168.50.50:6767', 'my-paseo-pass', mockFactory);
+    expect(status).toEqual({ ok: true, providers: ['antigravity'] });
 
     const res = await callLlmJson<Record<string, string>>(db, {
       systemPrompt: 'Rewrite titles',
       userPrompt: 'vid_1',
-      paseoExecFn: mockPaseoExec,
+      paseoClientFactory: mockFactory,
     });
     expect(res).toEqual({ ok: true, data: { vid_1: 'Clean TV Title' } });
 
-    // Verify background workspace creation, PASEO_PASSWORD forwarding, run, logs, and cleanup
-    expect(
-      executedCmds.some(
-        (c) =>
-          c.args.includes('--host') &&
-          c.args.includes('192.168.50.50:6767') &&
-          c.args.includes('--background') &&
-          c.env?.PASEO_PASSWORD === 'my-paseo-pass',
-      ),
-    ).toBe(true);
-    expect(executedCmds.some((c) => c.args.includes('run') && c.args.includes('antigravity/gemini-4-neon'))).toBe(true);
-    expect(executedCmds.some((c) => c.args.includes('delete') && c.args.includes('agt_ephemeral_1'))).toBe(true);
-    expect(executedCmds.some((c) => c.args.includes('archive') && c.args.includes('wks_ephemeral_1'))).toBe(true);
+    // Verify WS URL, password forwarding, background: true (no push notifications), and cleanup
+    expect(createdConfigs).toContainEqual({
+      url: 'ws://192.168.50.50:6767/ws',
+      password: 'my-paseo-pass',
+    });
+    expect(createdAgents[0]).toEqual({
+      provider: 'antigravity/gemini-4-neon',
+      thinkingOptionId: 'low',
+      background: true,
+      title: 'FlowTube JSON',
+    });
+    expect(agentArchived).toBe(true);
+    expect(archivedWorkspaceId).toBe('wks_ephemeral_1');
+    expect(closeCount).toBe(2);
+
+    // Also verify bare provider name (without /model) auto-resolves default model
+    updateSettings(db, { llm_model: 'antigravity' });
+    const bareRes = await callLlmJson<Record<string, string>>(db, {
+      systemPrompt: 'Rewrite titles',
+      userPrompt: 'vid_1',
+      paseoClientFactory: mockFactory,
+    });
+    expect(bareRes).toEqual({ ok: true, data: { vid_1: 'Clean TV Title' } });
+    expect(createdAgents[1]?.provider).toBe('antigravity/gemini-4-neon');
+    expect(createdAgents[1]?.background).toBe(true);
 
     db.close();
   });

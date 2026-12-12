@@ -44,7 +44,7 @@ ENV NODE_ENV=production \
     DB_PATH=/data/flowtube.db \
     CACHE_DIR=/tmp/flowtube-cache
 
-RUN npm install -g @getpaseo/cli && mkdir -p /data /tmp/flowtube-cache
+RUN mkdir -p /data /tmp/flowtube-cache
 
 COPY package*.json ./
 COPY --from=builder /app/node_modules ./node_modules

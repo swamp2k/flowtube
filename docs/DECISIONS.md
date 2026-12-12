@@ -25,3 +25,9 @@
 - **Context:** Cold channel zapping took ~3–5s (dominated by cold `yt-dlp` resolution + 2s GOP wait), and Plex Live TV lacks true `Ch+`/`Ch-` surfing.
 - **Why:** Caching resolved YouTube URLs in-memory (4h TTL, concurrency-2 background warmer + `Ch-1`/`Ch+1` adjacent pre-warm on tune-in) eliminates `yt-dlp` latency on zaps with zero idle GPU cost. Pairing this with `mpegts.js` in `/watch` lets any browser/tablet/HTPC play the exact same `/stream/:channelId` MPEG-TS fan-out stream used by IPTV apps (TiviMate/UHF) and Plex/Jellyfin without maintaining a second HLS pipeline.
 - **Trade-offs / Gotchas:** `mpegts.js` requires MSE support (Chrome, Edge, Firefox, Safari 17+) and adds ~200 KB to the frontend bundle.
+
+
+## 2026-12-12 — Use `@getpaseo/client` with `background: true` Instead of `@getpaseo/cli` for Paseo LLM Calls
+- **Context:** FlowTube's clickbait title rewriter invoked `paseo workspace create --background` followed by `paseo run --workspace <id>` via `@getpaseo/cli`. Even inside a background workspace, agents created via `paseo run` have `agent.background = false`, which caused Paseo to fire "Agent finished" mobile/desktop push notifications on every YouTube ingest batch.
+- **Why:** `@getpaseo/client`'s `client.agents.create({ ..., background: true })` creates a true Paseo background agent (and inherits `background: true` on its workspace), which Paseo guarantees is hidden from default lists, tabs, sidebar status, and raises **no notifications**. It also eliminates 4–5 CLI subprocess spawns per LLM call and removes `@getpaseo/cli` from the Docker image.
+- **Trade-offs/Gotchas:** `@getpaseo/client` requires `config.provider` in `"provider/model"` format (not bare `"antigravity"`), so `resolvePaseoProviderModel()` queries `client.providers.listModels()` to pick the default model when no `/` is present. Requires a Paseo daemon supporting `features.backgroundAgents` (v0.16+; currently running v0.21.0).
