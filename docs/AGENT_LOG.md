@@ -208,3 +208,24 @@
   - Updated `mpegts.createPlayer` options in `web/src/components/WatchView.tsx`: enabled `enableStashBuffer: true` (`stashInitialSize: 512 * 1024`), raised `liveBufferLatencyMaxLatency` from `1.5s` → `6.0s`, raised `liveBufferLatencyMinRemain` from `0.3s` → `2.0s`, set `liveSync: false`, and explicitly enabled `autoCleanupSourceBuffer: true`.
 - **Gotchas / Decisions:**
   - Server logs confirmed FlowTube's NVENC+CUDA 1080p stream ran cleanly with 0 errors during choppy Xbox Edge playback. Leaving only `0.3s` of remaining buffer (less than one 1s GOP keyframe) with stash buffering disabled caused constrained browsers like Xbox Edge to repeatedly underrun, stall, and get seek-chased back into underrun.
+
+
+## 2026-12-12 — Seamless Multi-Video Playback Continuity & Web Gamepad Controller Support
+- **Agent:** Antigravity
+- **Summary of changes:**
+  - **Fix playback stopping at video end (`src/services/tsNormalizer.ts`, `src/services/streamer.ts`):**
+    - Built `TsContinuityNormalizer` to rewrite concatenated `ffmpeg` 188-byte MPEG-TS streams into a single strictly monotonic 33-bit 90kHz timeline (`PCR`/`OPCR`/`PTS`/`DTS` shifted smoothly across segment cuts with a 100ms cushion and continuous 4-bit `continuity_counter` per PID) so `mpegts.js` / browser MSE plays seamlessly across Video → 5s Ident Bumper → Next Video transitions.
+    - Pinned `-profile:v main` and `-mpegts_start_pid 0x0100` across NVENC/VAAPI/CPU encodes so H.264 profile and PID layout stay identical across all segments.
+    - Fixed cached-URL failure loop in `ChannelStreamSession`: invalidates stale `YoutubeUrlCache` entries after quick CPU failures, falls back to a 15s standby slate after 2 consecutive failures on the same slot, and logs the tail of `ffmpeg` stderr so real HTTP/codec errors aren't truncated behind long URLs.
+  - **Resilient Web Player & Live EPG Refresh (`web/src/components/WatchView.tsx`):**
+    - Added automatic reconnect on `ended`, `LOADING_COMPLETE`, and `ERROR`, plus a stall watchdog that nudges past small MSE buffer gaps and reconnects cleanly if stalled for >8.5s.
+    - Triggered immediate EPG guide refresh when the active slot's `end_time` elapses so the OSD/Up Next updates promptly.
+  - **Controller Detection & Full Gamepad Support (`web/src/hooks/useGamepad.ts`, `web/src/components/WatchView.tsx`, `web/src/App.tsx`):**
+    - Implemented `useGamepad` using the HTML5 Gamepad API (`gamepadconnected`/`gamepaddisconnected` + `requestAnimationFrame` polling) with automatic Xbox / PlayStation / Nintendo / Generic controller detection, analog stick hysteresis, edge-triggered buttons, and smooth auto-repeat.
+    - Added live TV controller bindings (`D-Pad ↑/↓` or `LB/RB` zap, `D-Pad ←/→` volume HUD, `Y`/`Menu` Cable Guide, `X` Last Channel, `A` OSD / unmute, `B` dismiss, `View`/`L3` mute, `RT` fullscreen), full Guide navigation (including `LB/RB` 5-channel page jump and a controller-reachable "Exit to Admin" row), connection toast, dynamic controller button prompts, and Xbox Edge duplicate-key suppression.
+    - Added controller detection badge + `LB/RB` tab switching and `Menu/Y` Watch TV shortcut in `App.tsx`.
+  - Added unit tests in `tests/ts_normalizer.test.ts` (all 51/51 tests passing, typecheck & production build green).
+- **Gotchas / Decisions:**
+  - Server logs on `tower` confirmed the backend already advanced from Video 1 → 5s Bumper → Video 2; the freeze was caused by `ffmpeg` resetting PTS/DTS to `0` on each segment, which caused `mpegts.js`'s `MP4Remuxer` to drop audio frames and emit a wrapped negative video sample duration.
+- **Next steps:**
+  - Commit and push to `main` (or rebuild/redeploy the Docker container on `tower`) so the live instance picks up both fixes.

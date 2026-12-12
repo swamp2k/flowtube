@@ -1,10 +1,11 @@
-import { useState } from 'react';
-import { Tv, Radio, Rss, Settings, Play } from 'lucide-react';
+import { useCallback, useState } from 'react';
+import { Tv, Radio, Rss, Settings, Play, Gamepad2 } from 'lucide-react';
 import { StatusView } from './components/StatusView';
 import { ChannelsView } from './components/ChannelsView';
 import { SourcesView } from './components/SourcesView';
 import { SettingsView } from './components/SettingsView';
 import { WatchView } from './components/WatchView';
+import { useGamepad, type GamepadAction } from './hooks/useGamepad';
 
 type Tab = 'status' | 'channels' | 'sources' | 'settings';
 
@@ -31,6 +32,33 @@ export function App() {
   const [watchMode, setWatchMode] = useState(initialWatch.isWatch);
   const [watchChannelNum, setWatchChannelNum] = useState<number | null>(initialWatch.channelNumber);
   const [tab, setTab] = useState<Tab>(resolveInitialTab);
+
+  const openWatchMode = useCallback(() => {
+    setWatchMode(true);
+    window.history.pushState(null, '', '/watch');
+  }, []);
+
+  const handleAdminGamepad = useCallback(
+    (action: GamepadAction) => {
+      if (action === 'menu' || action === 'guide') {
+        openWatchMode();
+      } else if (action === 'prev_shoulder' || action === 'next_shoulder') {
+        const order: Tab[] = ['status', 'channels', 'sources', 'settings'];
+        setTab((prev) => {
+          const idx = order.indexOf(prev);
+          const next = (idx + (action === 'next_shoulder' ? 1 : -1) + order.length) % order.length;
+          return order[next];
+        });
+      }
+    },
+    [openWatchMode],
+  );
+
+  // Detect controllers in Admin mode so LB/RB switch tabs and Menu/Y jumps into Watch TV
+  const { controller: adminController } = useGamepad({
+    enabled: !watchMode,
+    onAction: handleAdminGamepad,
+  });
 
   if (watchMode) {
     return (
@@ -85,11 +113,17 @@ export function App() {
                 </button>
               );
             })}
+            {adminController && (
+              <span
+                title={`${adminController.displayName} connected — ${adminController.labels.prevShoulder}/${adminController.labels.nextShoulder} tabs · ${adminController.labels.menu} Watch TV`}
+                className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-950/60 px-2.5 py-1 text-[11px] font-medium text-emerald-300"
+              >
+                <Gamepad2 className="h-3.5 w-3.5 text-emerald-400" />
+                <span>{adminController.labels.menu} Watch</span>
+              </span>
+            )}
             <button
-              onClick={() => {
-                setWatchMode(true);
-                window.history.pushState(null, '', '/watch');
-              }}
+              onClick={openWatchMode}
               className="ml-1 inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-sm font-medium text-white shadow-sm transition hover:bg-sky-500"
             >
               <Play className="h-3.5 w-3.5 fill-current" />

@@ -7,6 +7,7 @@ import { getCurrentSlot } from './scheduler.js';
 import { buildJellyfinStreamUrl } from './jellyfin.js';
 import { resolvePlexStreamUrl } from './plex.js';
 import { getSettings, type HwAccelMode, type StreamQuality } from './settings.js';
+import { TsContinuityNormalizer } from './tsNormalizer.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -370,6 +371,8 @@ function buildCommonEncodeOutputArgs(params: {
           '30',
           '-c:v',
           'h264_nvenc',
+          '-profile:v',
+          'main',
           '-preset',
           'p4',
           '-tune',
@@ -395,6 +398,8 @@ function buildCommonEncodeOutputArgs(params: {
             '30',
             '-c:v',
             'h264_vaapi',
+            '-profile:v',
+            'main',
             '-b:v',
             spec.bitrate,
             '-maxrate',
@@ -411,6 +416,8 @@ function buildCommonEncodeOutputArgs(params: {
             '30',
             '-c:v',
             'libx264',
+            '-profile:v',
+            'main',
             '-preset',
             'veryfast',
             '-tune',
@@ -444,6 +451,8 @@ function buildCommonEncodeOutputArgs(params: {
     ...audioArgs,
     '-f',
     'mpegts',
+    '-mpegts_start_pid',
+    '0x0100',
     '-mpegts_flags',
     '+resend_headers',
     '-muxpreload',
@@ -743,6 +752,9 @@ class ChannelStreamSession {
   private lastSegmentWasBumper = false;
   private lastSegmentWasProgram = false;
   private prefetchedSlot: PrefetchedSlot | null = null;
+  private tsNormalizer = new TsContinuityNormalizer();
+  private consecutiveFailures = 0;
+  private lastFailedSlotId: number | null = null;
 
   constructor(
     channelId: number,
@@ -878,28 +890,34 @@ class ChannelStreamSession {
     isBumper: boolean;
     isProgram: boolean;
     onQuickHwFailure: () => void;
-    onComplete: (code: number | null, signal: NodeJS.Signals | null) => void;
+    onComplete: (code: number | null, signal: NodeJS.Signals | null, ranMs: number) => void;
   }): void {
     const { args, hwAccel, isBumper, isProgram, onQuickHwFailure, onComplete } = params;
     const startedAt = Date.now();
     this.lastSegmentWasBumper = isBumper;
     this.lastSegmentWasProgram = isProgram;
+    this.tsNormalizer.beginSegment();
 
     const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
     this.ffmpeg = child;
     this.starting = false;
 
     child.stdout.on('data', (chunk: Buffer) => {
+      const normalized = this.tsNormalizer.push(chunk);
+      if (normalized.length === 0) return;
       for (const viewer of this.viewers.keys()) {
         if (!viewer.writableEnded && !viewer.destroyed) {
-          viewer.write(chunk);
+          viewer.write(normalized);
         }
       }
     });
 
     child.stderr.on('data', (data: Buffer) => {
       const msg = data.toString().trim();
-      if (msg) this.logger.warn(`ffmpeg[ch${this.channelId}]: ${msg.slice(0, 300)}`);
+      if (msg) {
+        const snippet = msg.length > 320 ? `…${msg.slice(-320)}` : msg;
+        this.logger.warn(`ffmpeg[ch${this.channelId}]: ${snippet}`);
+      }
     });
 
     child.on('exit', (code, signal) => {
@@ -922,7 +940,7 @@ class ChannelStreamSession {
         return;
       }
 
-      onComplete(code, signal);
+      onComplete(code, signal, ranMs);
     });
 
     child.on('error', (err) => {
@@ -993,12 +1011,26 @@ class ChannelStreamSession {
       this.prefetchedSlot = null;
 
       if (slot) {
+        if (this.lastFailedSlotId !== slot.id) {
+          this.consecutiveFailures = 0;
+          this.lastFailedSlotId = null;
+        }
         const startMs = new Date(slot.start_time).getTime();
         const endMs = new Date(slot.end_time).getTime();
         seekOffsetSec = Math.max(0, Math.floor((now.getTime() - startMs) / 1000));
         remainingSec = Math.max(5, Math.ceil((endMs - now.getTime()) / 1000));
 
-        if (slot.item_type !== 'maintenance') {
+        // If the same slot just failed repeatedly (even after URL cache invalidation),
+        // briefly air a 15s standby slate so viewers receive a valid MPEG-TS signal instead of stalling.
+        const useTemporarySlate = this.consecutiveFailures >= 2 && this.lastFailedSlotId === slot.id;
+        if (useTemporarySlate) {
+          this.logger.warn(
+            `Channel ${this.channelId}: slot "${slot.title}" failed ${this.consecutiveFailures}x; airing 15s standby slate before retry`,
+          );
+          this.consecutiveFailures = 0;
+          sourceUrls = [];
+          remainingSec = Math.min(remainingSec, 15);
+        } else if (slot.item_type !== 'maintenance') {
           if (prefetched && prefetched.slotId === slot.id) {
             sourceUrls = await prefetched.urlsPromise;
           } else {
@@ -1052,7 +1084,23 @@ class ChannelStreamSession {
         isBumper: false,
         isProgram,
         onQuickHwFailure: () => void this.playNextSegment(nextFallbackStage),
-        onComplete: (code, signal) => {
+        onComplete: (code, signal, ranMs) => {
+          if (code === 0 || ranMs >= 10_000) {
+            this.consecutiveFailures = 0;
+            this.lastFailedSlotId = null;
+          } else if (slot && isProgram) {
+            this.lastFailedSlotId = slot.id;
+            this.consecutiveFailures += 1;
+            // Invalidate cached YouTube URL on quick CPU failure (e.g. HTTP 403/expired signed URL)
+            if (slot.item_type === 'youtube' || slot.item_type === 'youtube_live') {
+              const kind = slot.item_type === 'youtube_live' ? 'live' : 'vod';
+              this.urlCache.invalidate(kind, slot.external_id, quality);
+              this.logger.warn(
+                `Channel ${this.channelId}: invalidated cached ${kind} URL for ${slot.external_id} after quick failure (code=${code})`,
+              );
+            }
+          }
+
           // Insert a 5-second station ident bumper between consecutive real VOD program segments
           if (
             code === 0 &&

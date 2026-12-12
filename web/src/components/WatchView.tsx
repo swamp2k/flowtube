@@ -12,8 +12,14 @@ import {
   ArrowLeft,
   Radio,
   Info,
+  Gamepad2,
 } from 'lucide-react';
 import { api } from '../api';
+import {
+  useGamepad,
+  type DetectedController,
+  type GamepadAction,
+} from '../hooks/useGamepad';
 import type { EpgGuideChannel, ScheduleSlot } from '../types';
 
 interface WatchViewProps {
@@ -54,13 +60,20 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
   const [lastIndex, setLastIndex] = useState<number | null>(null);
   const [connecting, setConnecting] = useState(true);
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [showVolumeHud, setShowVolumeHud] = useState(false);
   const [needsUnmuteHint, setNeedsUnmuteHint] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showOsd, setShowOsd] = useState(true);
   const [showGuide, setShowGuide] = useState(false);
+  // -1 highlights the "Back to Admin" button at top of Guide; 0..N-1 highlights a channel row
+  const [guideFocusIndex, setGuideFocusIndex] = useState(0);
   const [digitBuffer, setDigitBuffer] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [inputMode, setInputMode] = useState<'keyboard' | 'gamepad'>('keyboard');
+  const [controllerToast, setControllerToast] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -68,7 +81,12 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
   const userMutedRef = useRef(false);
   const osdTimerRef = useRef<number | null>(null);
   const digitTimerRef = useRef<number | null>(null);
+  const volumeTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const touchStartYRef = useRef<number | null>(null);
+  const reconnectAttemptsRef = useRef(0);
+  const refreshedSlotEndRef = useRef<string | null>(null);
+  const guideRowRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
   const active = channels[activeIndex] ?? null;
 
@@ -80,21 +98,34 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
     }, durationMs);
   }, []);
 
+  const flashControllerToast = useCallback((msg: string, durationMs = 4200) => {
+    setControllerToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setControllerToast(null);
+    }, durationMs);
+  }, []);
+
   // Load & periodically refresh EPG guide
-  const loadGuide = useCallback(async (isInitial = false) => {
-    try {
-      const data = await api.getEpgGuide();
-      setChannels(data.channels);
-      if (isInitial && data.channels.length > 0 && initialChannelNumber) {
-        const idx = data.channels.findIndex((c) => c.channel.channel_number === initialChannelNumber);
-        if (idx >= 0) setActiveIndex(idx);
+  const loadGuide = useCallback(
+    async (isInitial = false) => {
+      try {
+        const data = await api.getEpgGuide();
+        setChannels(data.channels);
+        if (isInitial && data.channels.length > 0 && initialChannelNumber) {
+          const idx = data.channels.findIndex(
+            (c) => c.channel.channel_number === initialChannelNumber,
+          );
+          if (idx >= 0) setActiveIndex(idx);
+        }
+      } catch {
+        // ignore transient refresh failures
+      } finally {
+        if (isInitial) setLoadingGuide(false);
       }
-    } catch {
-      // ignore transient refresh failures
-    } finally {
-      if (isInitial) setLoadingGuide(false);
-    }
-  }, [initialChannelNumber]);
+    },
+    [initialChannelNumber],
+  );
 
   useEffect(() => {
     void loadGuide(true);
@@ -106,11 +137,25 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
     };
   }, [loadGuide]);
 
+  // Immediately refresh EPG guide when the currently airing video finishes its slot
+  useEffect(() => {
+    const slot = active?.currentSlot;
+    if (!slot?.end_time) return;
+    const endMs = new Date(slot.end_time).getTime();
+    if (!Number.isFinite(endMs)) return;
+    const slotKey = `${active.channel.id}:${slot.id}:${slot.end_time}`;
+    if (nowMs >= endMs + 2500 && refreshedSlotEndRef.current !== slotKey) {
+      refreshedSlotEndRef.current = slotKey;
+      void loadGuide(false);
+    }
+  }, [active?.channel.id, active?.currentSlot, nowMs, loadGuide]);
+
   const tuneToIndex = useCallback(
     (nextIdx: number) => {
       if (channels.length === 0) return;
       const wrapped = ((nextIdx % channels.length) + channels.length) % channels.length;
       if (wrapped !== activeIndex) {
+        reconnectAttemptsRef.current = 0;
         setLastIndex(activeIndex);
         setActiveIndex(wrapped);
       }
@@ -126,6 +171,21 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
       tuneToIndex(lastIndex);
     }
   }, [lastIndex, channels.length, tuneToIndex]);
+
+  const openGuide = useCallback(() => {
+    setGuideFocusIndex(activeIndex);
+    setShowGuide(true);
+    flashOsd(4500);
+  }, [activeIndex, flashOsd]);
+
+  const toggleGuide = useCallback(() => {
+    setShowGuide((g) => {
+      const next = !g;
+      if (next) setGuideFocusIndex(activeIndex);
+      return next;
+    });
+    flashOsd(4500);
+  }, [activeIndex, flashOsd]);
 
   const commitDigitBuffer = useCallback(
     (buf: string) => {
@@ -148,14 +208,22 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
     void api.prewarmChannel(active.channel.id).catch(() => {});
   }, [active?.channel.id, active?.channel.channel_number]);
 
-  // Attach mpegts.js player whenever active channel changes
+  // Attach mpegts.js player whenever active channel changes (or auto-reconnect triggers)
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !active) return;
 
     let cancelled = false;
+    let reconnectTimer: number | null = null;
+    let hasStartedPlaying = false;
+    let lastCheckedTime = -1;
+    let stalledSinceMs: number | null = null;
+    let nudgedForStall = false;
+
     setConnecting(true);
-    setStreamError(null);
+    if (reconnectAttemptsRef.current === 0) {
+      setStreamError(null);
+    }
 
     if (playerRef.current) {
       try {
@@ -170,10 +238,24 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
     }
 
     if (!mpegts.isSupported()) {
-      setStreamError('This browser does not support MSE MPEG-TS playback. Try Chrome, Edge, Firefox, or Safari 17+.');
+      setStreamError(
+        'This browser does not support MSE MPEG-TS playback. Try Chrome, Edge, Firefox, or Safari 17+.',
+      );
       setConnecting(false);
       return;
     }
+
+    const scheduleReconnect = (reason: string, immediate = false) => {
+      if (cancelled || reconnectTimer !== null) return;
+      const attempt = reconnectAttemptsRef.current;
+      reconnectAttemptsRef.current = Math.min(attempt + 1, 6);
+      const delayMs = immediate ? 600 : Math.min(1500 * Math.pow(1.6, attempt), 8000);
+      setStreamError(`${reason} Reconnecting…`);
+      reconnectTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        setReconnectNonce((n) => n + 1);
+      }, delayMs);
+    };
 
     const streamUrl = `${window.location.origin}${active.streamUrl}?t=${Date.now()}`;
     const player = mpegts.createPlayer(
@@ -229,21 +311,96 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
 
     const onPlaying = () => {
       if (cancelled) return;
+      hasStartedPlaying = true;
+      reconnectAttemptsRef.current = 0;
+      stalledSinceMs = null;
+      nudgedForStall = false;
       setConnecting(false);
       setStreamError(null);
     };
+    const onEnded = () => {
+      if (cancelled) return;
+      scheduleReconnect('Program transition ended stream.', true);
+    };
+    const onLoadingComplete = () => {
+      if (cancelled) return;
+      scheduleReconnect('Stream connection closed.', true);
+    };
     const onError = (_type: string, detail: string) => {
       if (cancelled) return;
-      setStreamError(`Stream interrupted (${detail}). Try zapping or waiting a moment.`);
       setConnecting(false);
+      scheduleReconnect(`Stream interrupted (${detail}).`);
     };
 
+    // Watchdog: recover automatically if MSE stalls across a segment cut or transient drop
+    const stallWatchdog = window.setInterval(() => {
+      if (cancelled || !hasStartedPlaying) return;
+      if (video.paused || video.seeking) {
+        stalledSinceMs = null;
+        nudgedForStall = false;
+        return;
+      }
+
+      const cur = video.currentTime;
+      if (Math.abs(cur - lastCheckedTime) > 0.05) {
+        lastCheckedTime = cur;
+        stalledSinceMs = null;
+        nudgedForStall = false;
+        return;
+      }
+
+      const now = Date.now();
+      if (stalledSinceMs === null) {
+        stalledSinceMs = now;
+        return;
+      }
+
+      const stalledForMs = now - stalledSinceMs;
+      // After 3s of no frame advancement, check if buffered video exists ahead of a small MSE gap
+      if (!nudgedForStall && stalledForMs >= 3000) {
+        nudgedForStall = true;
+        const buffered = video.buffered;
+        for (let i = 0; i < buffered.length; i++) {
+          const start = buffered.start(i);
+          const end = buffered.end(i);
+          if (start > cur + 0.05 && end - start > 0.2) {
+            try {
+              video.currentTime = start + 0.05;
+              void video.play().catch(() => {});
+            } catch {
+              // ignore seek errors
+            }
+            return;
+          }
+          if (cur >= start && end > cur + 1.5) {
+            try {
+              video.currentTime = Math.max(cur + 0.25, end - 1.0);
+              void video.play().catch(() => {});
+            } catch {
+              // ignore seek errors
+            }
+            return;
+          }
+        }
+      }
+
+      // If still stalled after 8.5s, perform a clean player reconnect
+      if (stalledForMs >= 8500) {
+        scheduleReconnect('Playback stalled at segment boundary.', true);
+      }
+    }, 1500);
+
     video.addEventListener('playing', onPlaying);
+    video.addEventListener('ended', onEnded);
     player.on(mpegts.Events.ERROR, onError);
+    player.on(mpegts.Events.LOADING_COMPLETE, onLoadingComplete);
 
     return () => {
       cancelled = true;
+      window.clearInterval(stallWatchdog);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('ended', onEnded);
       if (playerRef.current === player) {
         try {
           player.pause();
@@ -256,14 +413,20 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
         playerRef.current = null;
       }
     };
-  }, [active?.channel.id]);
+  }, [active?.channel.id, reconnectNonce]);
 
-  // Keep <video> muted property synced
+  // Keep <video> muted & volume properties synced
   useEffect(() => {
     if (videoRef.current) {
       videoRef.current.muted = muted;
     }
   }, [muted]);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.volume = volume;
+    }
+  }, [volume]);
 
   const toggleMute = useCallback(() => {
     setMuted((m) => {
@@ -274,6 +437,29 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
     });
     flashOsd(2500);
   }, [flashOsd]);
+
+  const adjustVolume = useCallback(
+    (delta: number) => {
+      setVolume((prev) => {
+        const next = Math.max(0, Math.min(1, Math.round((prev + delta) * 10) / 10));
+        if (next === 0) {
+          userMutedRef.current = true;
+          setMuted(true);
+        } else {
+          userMutedRef.current = false;
+          setMuted(false);
+          setNeedsUnmuteHint(false);
+        }
+        return next;
+      });
+      setShowVolumeHud(true);
+      if (volumeTimerRef.current) window.clearTimeout(volumeTimerRef.current);
+      volumeTimerRef.current = window.setTimeout(() => {
+        setShowVolumeHud(false);
+      }, 2000);
+    },
+    [],
+  );
 
   const toggleFullscreen = useCallback(async () => {
     const el = containerRef.current;
@@ -287,14 +473,194 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
         setIsFullscreen(false);
       }
     } catch {
-      // ignore fullscreen errors
+      // ignore fullscreen errors (e.g. non-user-gesture gamepad trigger)
     }
   }, []);
+
+  // Scroll focused guide row into view when navigating the Guide via controller/keyboard
+  useEffect(() => {
+    if (!showGuide) return;
+    const rowEl = guideRowRefs.current.get(guideFocusIndex);
+    rowEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, [showGuide, guideFocusIndex]);
+
+  // Clamp guide focus if channel list shrinks after a guide refresh
+  useEffect(() => {
+    if (channels.length > 0 && guideFocusIndex >= channels.length) {
+      setGuideFocusIndex(channels.length - 1);
+    }
+  }, [channels.length, guideFocusIndex]);
+
+  const moveGuideFocus = useCallback(
+    (delta: number) => {
+      if (channels.length === 0) return;
+      setGuideFocusIndex((prev) => {
+        // -1 is the top "Exit to Admin" action; 0..channels.length-1 are channel rows
+        const minIdx = -1;
+        const maxIdx = channels.length - 1;
+        const next = prev + delta;
+        if (next < minIdx) return maxIdx;
+        if (next > maxIdx) return minIdx;
+        return next;
+      });
+    },
+    [channels.length],
+  );
+
+  const handleGamepadAction = useCallback(
+    (action: GamepadAction) => {
+      setInputMode('gamepad');
+
+      if (showGuide) {
+        if (action === 'up') {
+          moveGuideFocus(-1);
+        } else if (action === 'down') {
+          moveGuideFocus(1);
+        } else if (action === 'prev_shoulder') {
+          setGuideFocusIndex((prev) => Math.max(0, (prev < 0 ? 0 : prev) - 5));
+        } else if (action === 'next_shoulder') {
+          setGuideFocusIndex((prev) =>
+            Math.min(Math.max(0, channels.length - 1), (prev < 0 ? 0 : prev) + 5),
+          );
+        } else if (action === 'confirm') {
+          if (guideFocusIndex === -1) {
+            onExit();
+          } else if (guideFocusIndex >= 0 && guideFocusIndex < channels.length) {
+            tuneToIndex(guideFocusIndex);
+            setShowGuide(false);
+          }
+        } else if (action === 'back' || action === 'guide' || action === 'menu') {
+          setShowGuide(false);
+        } else if (action === 'last') {
+          setGuideFocusIndex(activeIndex);
+        } else if (action === 'mute') {
+          toggleMute();
+        }
+        return;
+      }
+
+      // Live TV Surfing Mode
+      if (action === 'up' || action === 'next_shoulder') {
+        zapUp();
+      } else if (action === 'down' || action === 'prev_shoulder') {
+        zapDown();
+      } else if (action === 'left') {
+        adjustVolume(-0.1);
+      } else if (action === 'right') {
+        adjustVolume(0.1);
+      } else if (action === 'guide' || action === 'menu') {
+        openGuide();
+      } else if (action === 'last') {
+        recallLast();
+      } else if (action === 'confirm') {
+        if (needsUnmuteHint) {
+          toggleMute();
+        } else {
+          setShowOsd((s) => {
+            if (!s) {
+              flashOsd(4500);
+              return true;
+            }
+            return false;
+          });
+        }
+      } else if (action === 'back') {
+        if (showOsd) {
+          setShowOsd(false);
+        }
+      } else if (action === 'mute') {
+        toggleMute();
+      } else if (action === 'fullscreen') {
+        void toggleFullscreen();
+      }
+    },
+    [
+      showGuide,
+      moveGuideFocus,
+      channels.length,
+      guideFocusIndex,
+      onExit,
+      tuneToIndex,
+      activeIndex,
+      toggleMute,
+      zapUp,
+      zapDown,
+      adjustVolume,
+      openGuide,
+      recallLast,
+      needsUnmuteHint,
+      flashOsd,
+      showOsd,
+      toggleFullscreen,
+    ],
+  );
+
+  const handleControllerConnect = useCallback(
+    (ctrl: DetectedController) => {
+      setInputMode('gamepad');
+      flashControllerToast(
+        `${ctrl.displayName} detected · D-Pad/${ctrl.labels.prevShoulder}/${ctrl.labels.nextShoulder} Zap · ${ctrl.labels.guide} Guide`,
+      );
+    },
+    [flashControllerToast],
+  );
+
+  const handleControllerDisconnect = useCallback(() => {
+    setInputMode('keyboard');
+    flashControllerToast('Controller disconnected', 2600);
+  }, [flashControllerToast]);
+
+  const { controller, lastInputAtRef: lastGamepadInputAtRef } = useGamepad({
+    enabled: true,
+    onAction: handleGamepadAction,
+    onConnect: handleControllerConnect,
+    onDisconnect: handleControllerDisconnect,
+  });
 
   // Keyboard & Remote Control bindings
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+
+      // Prevent double-firing on Xbox Edge / Steam browsers that synthesize arrow/Enter keys
+      // alongside native Gamepad API input
+      const isGamepadMirroredKey =
+        e.key === 'ArrowUp' ||
+        e.key === 'ArrowDown' ||
+        e.key === 'ArrowLeft' ||
+        e.key === 'ArrowRight' ||
+        e.key === 'Enter' ||
+        e.key === 'Escape' ||
+        e.key === 'Backspace';
+      if (isGamepadMirroredKey && Date.now() - lastGamepadInputAtRef.current < 120) {
+        e.preventDefault();
+        return;
+      }
+
+      setInputMode('keyboard');
+
+      if (showGuide) {
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          moveGuideFocus(-1);
+          return;
+        }
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          moveGuideFocus(1);
+          return;
+        }
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (guideFocusIndex === -1) {
+            onExit();
+          } else if (guideFocusIndex >= 0 && guideFocusIndex < channels.length) {
+            tuneToIndex(guideFocusIndex);
+            setShowGuide(false);
+          }
+          return;
+        }
+      }
 
       if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'ChannelUp') {
         e.preventDefault();
@@ -302,10 +668,15 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
       } else if (e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === 'ChannelDown') {
         e.preventDefault();
         zapDown();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        adjustVolume(-0.1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        adjustVolume(0.1);
       } else if (e.key === 'g' || e.key === 'G') {
         e.preventDefault();
-        setShowGuide((g) => !g);
-        flashOsd(4500);
+        toggleGuide();
       } else if (e.key === 'l' || e.key === 'L' || e.key === 'Backspace') {
         e.preventDefault();
         recallLast();
@@ -342,13 +713,36 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [zapUp, zapDown, recallLast, toggleMute, toggleFullscreen, showGuide, onExit, digitBuffer, commitDigitBuffer, flashOsd]);
+  }, [
+    zapUp,
+    zapDown,
+    adjustVolume,
+    recallLast,
+    toggleMute,
+    toggleFullscreen,
+    toggleGuide,
+    showGuide,
+    moveGuideFocus,
+    guideFocusIndex,
+    channels.length,
+    tuneToIndex,
+    onExit,
+    digitBuffer,
+    commitDigitBuffer,
+    lastGamepadInputAtRef,
+  ]);
 
-  // Fullscreen change listener
+  // Fullscreen change listener & timer cleanup
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
+      if (digitTimerRef.current) window.clearTimeout(digitTimerRef.current);
+      if (volumeTimerRef.current) window.clearTimeout(volumeTimerRef.current);
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   if (loadingGuide) {
@@ -379,6 +773,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
   }
 
   const progressPct = calcProgressPct(active.currentSlot, nowMs);
+  const showGamepadPrompts = Boolean(controller && inputMode === 'gamepad');
 
   return (
     <div
@@ -430,9 +825,37 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
         </div>
       )}
 
-      {/* Stream Error Banner */}
+      {/* Controller Detection Toast */}
+      {controllerToast && (
+        <div className="pointer-events-none absolute left-1/2 top-16 z-40 flex -translate-x-1/2 items-center gap-2 rounded-full border border-emerald-500/40 bg-slate-950/90 px-4 py-2 text-xs font-medium text-emerald-300 shadow-2xl backdrop-blur-md">
+          <Gamepad2 className="h-4 w-4 shrink-0 text-emerald-400" />
+          <span>{controllerToast}</span>
+        </div>
+      )}
+
+      {/* Volume HUD Pill */}
+      {showVolumeHud && (
+        <div className="pointer-events-none absolute left-1/2 top-28 z-40 flex -translate-x-1/2 items-center gap-3 rounded-full border border-white/15 bg-slate-950/90 px-4 py-2 text-xs text-slate-200 shadow-2xl backdrop-blur-md">
+          {muted || volume === 0 ? (
+            <VolumeX className="h-4 w-4 text-rose-400" />
+          ) : (
+            <Volume2 className="h-4 w-4 text-sky-400" />
+          )}
+          <div className="h-1.5 w-28 overflow-hidden rounded-full bg-slate-800">
+            <div
+              className="h-full rounded-full bg-sky-400 transition-all duration-150"
+              style={{ width: `${muted ? 0 : Math.round(volume * 100)}%` }}
+            />
+          </div>
+          <span className="w-8 text-right font-mono text-[11px] text-slate-300">
+            {muted ? '0%' : `${Math.round(volume * 100)}%`}
+          </span>
+        </div>
+      )}
+
+      {/* Stream Error / Auto-Reconnect Banner */}
       {streamError && (
-        <div className="absolute left-1/2 top-20 z-30 -translate-x-1/2 rounded-xl border border-rose-700/80 bg-rose-950/90 px-4 py-2.5 text-xs text-rose-100 shadow-xl">
+        <div className="absolute left-1/2 top-20 z-30 -translate-x-1/2 rounded-xl border border-amber-600/70 bg-amber-950/90 px-4 py-2.5 text-xs text-amber-100 shadow-xl backdrop-blur">
           {streamError}
         </div>
       )}
@@ -444,7 +867,9 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
           className="absolute right-5 top-16 z-30 inline-flex items-center gap-2 rounded-full bg-sky-600/95 px-4 py-2 text-xs font-semibold text-white shadow-lg hover:bg-sky-500"
         >
           <VolumeX className="h-4 w-4" />
-          Click or press M to unmute
+          {showGamepadPrompts && controller
+            ? `Press ${controller.labels.confirm} to unmute`
+            : 'Click or press M to unmute'}
         </button>
       )}
 
@@ -469,12 +894,48 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
             <ArrowLeft className="h-3.5 w-3.5" />
             Admin
           </button>
-          <div className="hidden sm:flex items-center gap-2 text-xs text-slate-300">
-            <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px]">↑/↓</span> Zap
-            <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px]">0-9</span> Jump
-            <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px]">L</span> Last
-            <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px]">G</span> Guide
-          </div>
+
+          {controller && (
+            <span
+              title={controller.id}
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-950/70 px-2.5 py-1 text-[11px] font-medium text-emerald-300 backdrop-blur"
+            >
+              <Gamepad2 className="h-3.5 w-3.5 text-emerald-400" />
+              <span className="hidden md:inline">{controller.displayName}</span>
+            </span>
+          )}
+
+          {showGamepadPrompts && controller ? (
+            <div className="hidden sm:flex items-center gap-2 text-xs text-slate-300">
+              <span className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">
+                D-Pad ↑/↓
+              </span>
+              <span>Zap</span>
+              <span className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">
+                {controller.labels.prevShoulder}/{controller.labels.nextShoulder}
+              </span>
+              <span>Ch</span>
+              <span className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">
+                {controller.labels.guide}
+              </span>
+              <span>Guide</span>
+              <span className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">
+                {controller.labels.last}
+              </span>
+              <span>Last</span>
+              <span className="rounded bg-white/15 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-white">
+                D-Pad ←/→
+              </span>
+              <span>Vol</span>
+            </div>
+          ) : (
+            <div className="hidden sm:flex items-center gap-2 text-xs text-slate-300">
+              <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px]">↑/↓</span> Zap
+              <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px]">0-9</span> Jump
+              <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px]">L</span> Last
+              <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px]">G</span> Guide
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -501,7 +962,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
             <RotateCcw className="h-4 w-4" />
           </button>
           <button
-            onClick={() => setShowGuide((g) => !g)}
+            onClick={toggleGuide}
             title="Toggle Cable Guide (G)"
             className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium backdrop-blur ${
               showGuide
@@ -594,33 +1055,67 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
         </div>
       </div>
 
-      {/* Transparent Cable Mini-Guide Overlay (G) */}
+      {/* Transparent Cable Mini-Guide Overlay (G / Controller Y) */}
       {showGuide && (
-        <div className="absolute inset-y-0 left-0 z-30 flex w-full max-w-md flex-col border-r border-white/15 bg-slate-950/90 shadow-2xl backdrop-blur-lg">
+        <div className="absolute inset-y-0 left-0 z-30 flex w-full max-w-md flex-col border-r border-white/15 bg-slate-950/92 shadow-2xl backdrop-blur-lg">
           <div className="flex items-center justify-between border-b border-white/10 px-4 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-white">FlowTube Cable Guide</h2>
-              <p className="text-[11px] text-slate-400">{channels.length} live channels · click any channel to zap</p>
+              <p className="text-[11px] text-slate-400">
+                {channels.length} live channels ·{' '}
+                {showGamepadPrompts && controller
+                  ? `D-Pad browse · ${controller.labels.confirm} tune · ${controller.labels.back} close`
+                  : 'click or press Enter to zap'}
+              </p>
             </div>
             <button
               onClick={() => setShowGuide(false)}
               className="rounded-lg border border-white/15 px-2.5 py-1 text-xs text-slate-300 hover:bg-white/10"
             >
-              Close (G)
+              {showGamepadPrompts && controller ? `Close (${controller.labels.back})` : 'Close (G)'}
             </button>
           </div>
+
+          {/* Controller-accessible Exit to Admin row */}
+          <button
+            ref={(el) => {
+              if (el) guideRowRefs.current.set(-1, el);
+              else guideRowRefs.current.delete(-1);
+            }}
+            onClick={onExit}
+            onMouseEnter={() => setGuideFocusIndex(-1)}
+            className={`flex w-full items-center gap-2.5 border-b border-white/10 px-4 py-2.5 text-left text-xs font-medium transition ${
+              guideFocusIndex === -1
+                ? 'bg-sky-500/25 text-white ring-2 ring-inset ring-sky-400'
+                : 'text-slate-300 hover:bg-white/5'
+            }`}
+          >
+            <ArrowLeft className="h-3.5 w-3.5 text-sky-400" />
+            <span>Exit Watch Mode to FlowTube Admin</span>
+          </button>
+
           <div className="flex-1 overflow-y-auto divide-y divide-white/10">
             {channels.map((item, idx) => {
               const isCurrent = idx === activeIndex;
+              const isFocused = idx === guideFocusIndex;
               return (
                 <button
                   key={item.channel.id}
+                  ref={(el) => {
+                    if (el) guideRowRefs.current.set(idx, el);
+                    else guideRowRefs.current.delete(idx);
+                  }}
+                  onMouseEnter={() => setGuideFocusIndex(idx)}
                   onClick={() => {
                     tuneToIndex(idx);
                     setShowGuide(false);
                   }}
                   className={`flex w-full items-center gap-3 px-4 py-3 text-left transition ${
-                    isCurrent ? 'bg-sky-500/20' : 'hover:bg-white/5'
+                    isFocused
+                      ? 'bg-sky-500/25 ring-2 ring-inset ring-sky-400'
+                      : isCurrent
+                        ? 'bg-sky-500/15'
+                        : 'hover:bg-white/5'
                   }`}
                 >
                   <div className="w-11 shrink-0 text-right font-mono text-sm font-bold text-sky-400">
@@ -633,7 +1128,9 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="truncate text-xs font-semibold text-slate-200">{item.channel.name}</span>
+                      <span className="truncate text-xs font-semibold text-slate-200">
+                        {item.channel.name}
+                      </span>
                       {isCurrent && (
                         <span className="rounded bg-sky-500 px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
                           ON
@@ -653,6 +1150,35 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
               );
             })}
           </div>
+
+          {showGamepadPrompts && controller && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-black/50 px-4 py-2.5 text-[11px] text-slate-300">
+              <span>
+                <span className="rounded bg-white/15 px-1.5 py-0.5 font-mono font-semibold text-white">
+                  {controller.labels.confirm}
+                </span>{' '}
+                Tune
+              </span>
+              <span>
+                <span className="rounded bg-white/15 px-1.5 py-0.5 font-mono font-semibold text-white">
+                  {controller.labels.prevShoulder}/{controller.labels.nextShoulder}
+                </span>{' '}
+                Page
+              </span>
+              <span>
+                <span className="rounded bg-white/15 px-1.5 py-0.5 font-mono font-semibold text-white">
+                  {controller.labels.last}
+                </span>{' '}
+                Current
+              </span>
+              <span>
+                <span className="rounded bg-white/15 px-1.5 py-0.5 font-mono font-semibold text-white">
+                  {controller.labels.back}
+                </span>{' '}
+                Close
+              </span>
+            </div>
+          )}
         </div>
       )}
     </div>
