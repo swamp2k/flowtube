@@ -13,6 +13,7 @@ import { registerApiRoutes } from './routes/api.js';
 import { pollAllSources } from './services/youtube.js';
 import { rebuildAllSchedules } from './services/scheduler.js';
 import { isRatingsReviewDue, runDirectorRatingsReview } from './services/ratingsReview.js';
+import { isOvernightScoutDue, runOvernightScoutCheck } from './services/director.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -88,7 +89,7 @@ async function main(): Promise<void> {
   const pollMs = Math.max(10, config.pollIntervalMinutes) * 60 * 1000;
   const pollTimer = setInterval(async () => {
     try {
-      const pollRes = await pollAllSources(db);
+      const pollRes = await pollAllSources(db, fetch, { respectTempoCadence: true });
       app.log.info({ pollRes }, 'Scheduled RSS poll complete');
       await rebuildAllSchedules(db, {
         preserveCurrentSlot: true,
@@ -99,17 +100,27 @@ async function main(): Promise<void> {
     }
   }, pollMs);
 
-  // Hourly check for the 14-day Director Ratings Memo (persists director_last_review_at in SQLite)
+  // Hourly check for the 14-day Director Ratings Memo & gentle overnight channel re-scout
   const reviewCheckTimer = setInterval(async () => {
     try {
-      if (!isRatingsReviewDue(db)) return;
-      const reviewRes = await runDirectorRatingsReview(db, {
-        scheduled: true,
-        fallbackPublicUrl: config.hostUrl || `http://localhost:${config.port}`,
-      });
-      app.log.info({ ok: reviewRes.ok }, '14-day Director Ratings Review complete');
+      if (isRatingsReviewDue(db)) {
+        const reviewRes = await runDirectorRatingsReview(db, {
+          scheduled: true,
+          fallbackPublicUrl: config.hostUrl || `http://localhost:${config.port}`,
+        });
+        app.log.info({ ok: reviewRes.ok }, '14-day Director Ratings Review complete');
+      }
     } catch (err) {
       app.log.error(err, '14-day Director Ratings Review failed');
+    }
+
+    try {
+      if (isOvernightScoutDue(db)) {
+        const scoutRes = await runOvernightScoutCheck(db);
+        app.log.info({ scoutRes }, 'Overnight channel re-scout check complete');
+      }
+    } catch (err) {
+      app.log.error(err, 'Overnight channel re-scout failed');
     }
   }, 60 * 60 * 1000);
 

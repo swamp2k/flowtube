@@ -229,3 +229,28 @@
   - Server logs on `tower` confirmed the backend already advanced from Video 1 → 5s Bumper → Video 2; the freeze was caused by `ffmpeg` resetting PTS/DTS to `0` on each segment, which caused `mpegts.js`'s `MP4Remuxer` to drop audio frames and emit a wrapped negative video sample duration.
 - **Next steps:**
   - Commit and push to `main` (or rebuild/redeploy the Docker container on `tower`) so the live instance picks up both fixes.
+
+
+## 2026-12-13 — Phase 1: AI Director "Scout a Channel" + Show Bible Filtering + Channel Tempo + Tune-In Creator Banner
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - **Schema & Migrations (`src/db/schema.sql`, `src/db/index.ts`, `src/services/settings.ts`):**
+    - Added `youtube_sources.{source_type, poll_priority}` (`'channel' | 'playlist'`, `'normal' | 'hourly'`), `tv_channels.{show_bible, channel_tempo, max_video_age_hours, expires_at, scout_topic, overnight_scout_enabled}`, `channel_video_filters` table (`PRIMARY KEY (tv_channel_id, yt_video_id)`), `'scout_channel'` draft kind in `director_drafts`, `tune_events.{yt_video_id, youtube_source_id}` attribution groundwork in `src/services/streamer.ts`, and `overnight_scout_last_run_at` setting.
+  - **Zero-API Discovery & Playlist RSS (`src/services/youtube.ts`):**
+    - Added `searchYoutubeVideos` (supporting `recency` / `sp` filters and excluding Shorts), `fetchChannelPlaylists` (parsing both `gridPlaylistRenderer` and modern `lockupViewModel`), `fetchRecentRssTitles`, `sleepJitter`, and `source_type = 'playlist'` RSS polling (`?playlist_id=<PL...>`) with Shorts filtering and hygiene metrics preserved.
+    - Updated `pollAllSources` with optional `respectTempoCadence` (evergreen sources poll at 6h cadence while `news_desk`/`hourly` sources poll every 60m tick) and automatic `evaluatePendingChannelFilters` invocation on newly ingested videos.
+  - **Per-Channel Show Bible Filter & Tempo Scheduler (`src/services/topicFilter.ts`, `src/services/scheduler.ts`):**
+    - Added batched `evaluatePendingChannelFilters` (up to 30 videos/channel per `callLlmJson` call) storing isolated `allow`/`reject` decisions in `channel_video_filters` without modifying global `videos.bouncer_status`.
+    - Updated `rebuildChannelSchedule` to exclude per-channel `'reject'` rows, enforce `max_video_age_hours`, emit Off-Air `"Special Broadcast Ended"` slates past `expires_at`, and sort `news_desk` channels newest-`published_at`-first (while keeping cooldown & creator variety).
+  - **Async Draft-Only "Scout a Channel" & Overnight Check (`src/services/director.ts`, `src/services/ratingsReview.ts`, `src/routes/api.ts`, `src/index.ts`):**
+    - Implemented 3-step `scoutChannelNow` + `startScoutChannelJob` (`POST /api/director/scout` -> 202 + `GET /api/director/scout/:jobId`) and additive `applyScoutChannelDraft` (never deletes/overwrites existing channels; supports targeted playlists vs full channels; polls & filters immediately). Preserved new channel metadata in `applyDirectorDraft()` and `ratingsReview.ts`.
+    - Added `POST /api/channels/:id/filter-eval`, `show_bible`/tempo CRUD on `/api/channels`, and gentle daily `runOvernightScoutCheck` (max 1 query for 1 enabled channel/night saving a pending draft).
+  - **Tune-In Creator Banner, XMLTV & Admin UI (`src/routes/api.ts`, `src/services/epg.ts`, `web/src/components/{WatchView,DirectorPanel,ChannelsView,SourcesView}.tsx`):**
+    - Enriched `/api/epg/guide` `currentSlot` & `nextSlot` with `creatorName` & `sourceId` and emitted `<sub-title lang="en">Creator Name</sub-title>` in `generateXmltv`.
+    - Upgraded `WatchView.tsx` lower-third OSD banner with prominent video title + `by <creatorName>` attribution, `NEWS DESK` / `LIVE EVENT` tempo badges, `Up Next` creator, and 5s auto-flash on join/zap/slot change.
+    - Added "Scout New Channel" async modal/drawer, pending Scout draft review (channel vs targeted playlist badges, editable Show Bible, pass/cut preview), and `ChannelsView.tsx` Show Bible / Tempo / Expiry / Overnight controls + "Re-run Show Bible Filter" button.
+  - Added `tests/scout_channel.test.ts` (6 comprehensive test suites; 57/57 total Vitest tests passing).
+- **Gotchas / Decisions:**
+  - Playlist sources use unique key `playlist:<PL...>` in `youtube_sources.yt_channel_id` so the same creator's full channel and targeted playlists can coexist cleanly in `youtube_sources` without schema-breaking composite unique keys.
+- **Next steps:**
+  - Rebuild/redeploy Docker container on `tower` when ready.

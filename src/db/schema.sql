@@ -31,7 +31,8 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('director_last_review_at', ''),
     ('director_last_attempt_at', ''),
     ('xtream_username', 'flowtube'),
-    ('xtream_password', 'flowtube');
+    ('xtream_password', 'flowtube'),
+    ('overnight_scout_last_run_at', '');
 
 -- Imported YouTube subscriptions (polled via free RSS feeds)
 CREATE TABLE IF NOT EXISTS youtube_sources (
@@ -39,6 +40,8 @@ CREATE TABLE IF NOT EXISTS youtube_sources (
     yt_channel_id TEXT UNIQUE NOT NULL,
     name TEXT NOT NULL,
     rss_url TEXT NOT NULL,
+    source_type TEXT DEFAULT 'channel', -- 'channel' | 'playlist'
+    poll_priority TEXT DEFAULT 'normal', -- 'normal' | 'hourly'
     last_polled_at DATETIME,
     enabled INTEGER DEFAULT 1,
     uploads_per_month REAL DEFAULT 0,
@@ -64,7 +67,13 @@ CREATE TABLE IF NOT EXISTS tv_channels (
     broadcast_start_hour TEXT,             -- optional 'HH:MM' daily broadcast window start
     broadcast_end_hour TEXT,               -- optional 'HH:MM' daily broadcast window end
     channel_mode TEXT DEFAULT 'youtube',   -- 'youtube' | 'plex_247' | 'jellyfin_247' | 'youtube_live'
-    channel_mode_config TEXT DEFAULT '{}'  -- JSON config for non-YouTube / live channels
+    channel_mode_config TEXT DEFAULT '{}', -- JSON config for non-YouTube / live channels
+    show_bible TEXT,                       -- plain-text editorial Airs/Cuts rule for this channel
+    channel_tempo TEXT DEFAULT 'evergreen',-- 'evergreen' | 'news_desk'
+    max_video_age_hours INTEGER,           -- nullable age cap (e.g. 48/72 for news_desk events)
+    expires_at DATETIME,                   -- nullable end timestamp for temporary event channels
+    scout_topic TEXT,                      -- original user pitch for future overnight re-scouting
+    overnight_scout_enabled INTEGER DEFAULT 0
 );
 
 -- Many-to-many mapping: assign YouTube subscriptions to one or more TV channels
@@ -129,13 +138,27 @@ CREATE TABLE IF NOT EXISTS tune_events (
     ended_at DATETIME NOT NULL,
     duration_sec INTEGER NOT NULL,
     is_surf_flip INTEGER DEFAULT 0, -- 1 when duration_sec < 15 (channel-surf flip)
+    yt_video_id TEXT,
+    youtube_source_id INTEGER,
     FOREIGN KEY (tv_channel_id) REFERENCES tv_channels(id) ON DELETE CASCADE
+);
+
+-- Per-channel Show Bible inclusion/exclusion decisions (isolated from global videos.bouncer_status)
+CREATE TABLE IF NOT EXISTS channel_video_filters (
+    tv_channel_id INTEGER NOT NULL,
+    yt_video_id TEXT NOT NULL,
+    decision TEXT NOT NULL, -- 'allow' | 'reject'
+    reason TEXT,
+    evaluated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (tv_channel_id, yt_video_id),
+    FOREIGN KEY (tv_channel_id) REFERENCES tv_channels(id) ON DELETE CASCADE,
+    FOREIGN KEY (yt_video_id) REFERENCES videos(yt_video_id) ON DELETE CASCADE
 );
 
 -- Reviewable AI TV Director drafts (never auto-published to live M3U/XMLTV)
 CREATE TABLE IF NOT EXISTS director_drafts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL DEFAULT 'initial_lineup', -- 'initial_lineup' | 'ratings_review'
+    kind TEXT NOT NULL DEFAULT 'initial_lineup', -- 'initial_lineup' | 'ratings_review' | 'scout_channel'
     status TEXT NOT NULL DEFAULT 'pending',      -- 'pending' | 'applied' | 'discarded'
     director_memo TEXT NOT NULL DEFAULT '',
     proposal_json TEXT NOT NULL,
@@ -152,6 +175,9 @@ CREATE INDEX IF NOT EXISTS idx_videos_source_status
 
 CREATE INDEX IF NOT EXISTS idx_tune_events_channel_started
     ON tune_events (tv_channel_id, started_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_channel_video_filters_decision
+    ON channel_video_filters (tv_channel_id, decision);
 
 CREATE INDEX IF NOT EXISTS idx_director_drafts_status_created
     ON director_drafts (status, created_at DESC);

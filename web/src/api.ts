@@ -4,6 +4,8 @@ import type {
   DirectorProposedChannel,
   EpgGuideResponse,
   RatingsReviewResponse,
+  ScoutJobState,
+  ScoutedChannelProposal,
   StatusResponse,
   TvChannel,
   YoutubeChannelSearchResult,
@@ -146,6 +148,39 @@ export const api = {
       `/api/director/drafts/${id}/apply`,
       { method: 'POST', body: JSON.stringify({ channels }) },
     ),
+  startScoutChannel: (topic: string, tempoHint: 'auto' | 'evergreen' | 'news_desk' = 'auto') =>
+    request<ScoutJobState>('/api/director/scout', {
+      method: 'POST',
+      body: JSON.stringify({ topic, tempoHint }),
+    }),
+  getScoutJob: (jobId: string) => request<ScoutJobState>(`/api/director/scout/${encodeURIComponent(jobId)}`),
+  applyScoutDraft: (id: number, scoutChannel: Partial<ScoutedChannelProposal>) =>
+    request<{
+      draft: DirectorDraft;
+      channel: TvChannel;
+      sourcesAdded: number;
+      videosPolled: number;
+      filterResult: { allowed: number; rejected: number; skippedDisabled: boolean; errors: string[] };
+      slotsCreated: number;
+      pollErrors: string[];
+    }>(`/api/director/drafts/${id}/apply`, {
+      method: 'POST',
+      body: JSON.stringify({ scoutChannel }),
+    }),
+  evaluateChannelFilter: (channelId: number, forceReevaluate = true) =>
+    request<{
+      channelsEvaluated: number;
+      candidates: number;
+      allowed: number;
+      rejected: number;
+      batches: number;
+      errors: string[];
+      skippedDisabled: boolean;
+      slotsCreated: number;
+    }>(`/api/channels/${channelId}/filter-eval`, {
+      method: 'POST',
+      body: JSON.stringify({ forceReevaluate }),
+    }),
   discardDirectorDraft: (id: number) =>
     request<{ draft: DirectorDraft }>(`/api/director/drafts/${id}/discard`, {
       method: 'POST',

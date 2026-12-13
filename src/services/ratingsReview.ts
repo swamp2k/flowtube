@@ -1,4 +1,4 @@
-import type { DB, DirectorDraftRow, TvChannelRow } from '../db/index.js';
+import type { ChannelTempo, DB, DirectorDraftRow, TvChannelRow } from '../db/index.js';
 import { callLlmJson } from './llm.js';
 import { getSettings, updateSettings } from './settings.js';
 import {
@@ -23,6 +23,12 @@ export interface ChannelRatingsStat {
   repeat_cooldown_hours: number;
   broadcast_start_hour: string | null;
   broadcast_end_hour: string | null;
+  show_bible: string | null;
+  channel_tempo: ChannelTempo;
+  max_video_age_hours: number | null;
+  expires_at: string | null;
+  scout_topic: string | null;
+  overnight_scout_enabled: boolean;
   watch_seconds: number;
   watch_minutes: number;
   watch_sessions: number;
@@ -109,7 +115,7 @@ Voice & Content Rules:
 - Call out real viewing numbers from the data: what's crushing it in watch time, which channels viewers keep flipping past (<15s skips), which channels are starving for fresh uploads, and riff briefly on any "sweeps_awards" (Couch Potato / Late-Night MVP or Remote-Control Hot Potato) when present.
 - If the lineup looks healthy and needs no edits, set "has_changes": false and "channels": [].
 - If you recommend concrete lineup or schedule tweaks (merging starving channels, adjusting repeat cooldowns/broadcast windows, toggling rewrite_titles, moving dormant subs to Channel 999, etc.), set "has_changes": true and return the complete proposed "channels" array using ONLY valid existing "source_id" values.
-- IMPORTANT: Preserve each existing channel's current "rewrite_titles", "loop_pool", "repeat_cooldown_hours", "broadcast_start_hour", and "broadcast_end_hour" from the stats payload unless you are intentionally changing that setting.
+- IMPORTANT: Preserve each existing channel's current "rewrite_titles", "loop_pool", "repeat_cooldown_hours", "broadcast_start_hour", "broadcast_end_hour", "show_bible", "channel_tempo", "max_video_age_hours", "expires_at", "scout_topic", and "overnight_scout_enabled" from the stats payload unless you are intentionally changing that setting.
 - Remember the owner's standing rules:
   - Keep a dedicated Comedy channel (loop_pool: true, 48–72h cooldown) when comedy subs exist.
   - Never create an MTV2 / music-video-only channel.
@@ -219,6 +225,12 @@ export function aggregateRatingsStats(
       repeat_cooldown_hours: Number(ch.repeat_cooldown_hours ?? 24),
       broadcast_start_hour: ch.broadcast_start_hour ?? null,
       broadcast_end_hour: ch.broadcast_end_hour ?? null,
+      show_bible: ch.show_bible ?? null,
+      channel_tempo: ch.channel_tempo === 'news_desk' ? 'news_desk' : 'evergreen',
+      max_video_age_hours: ch.max_video_age_hours ?? null,
+      expires_at: ch.expires_at ?? null,
+      scout_topic: ch.scout_topic ?? null,
+      overnight_scout_enabled: Boolean(ch.overnight_scout_enabled),
       watch_seconds: watchSec,
       watch_minutes: Math.round((watchSec / 60) * 10) / 10,
       watch_sessions: sessions,

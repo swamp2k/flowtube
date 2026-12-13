@@ -86,17 +86,29 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
   const touchStartYRef = useRef<number | null>(null);
   const reconnectAttemptsRef = useRef(0);
   const refreshedSlotEndRef = useRef<string | null>(null);
+  const lastAnnouncedSlotKeyRef = useRef<string | null>(null);
   const guideRowRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
   const active = channels[activeIndex] ?? null;
 
-  const flashOsd = useCallback((durationMs = 4200) => {
+  const flashOsd = useCallback((durationMs = 5000) => {
     setShowOsd(true);
     if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
     osdTimerRef.current = window.setTimeout(() => {
       setShowOsd(false);
     }, durationMs);
   }, []);
+
+  const toggleOsd = useCallback(() => {
+    setShowOsd((s) => {
+      if (!s) {
+        flashOsd(5000);
+        return true;
+      }
+      if (osdTimerRef.current) window.clearTimeout(osdTimerRef.current);
+      return false;
+    });
+  }, [flashOsd]);
 
   const flashControllerToast = useCallback((msg: string, durationMs = 4200) => {
     setControllerToast(msg);
@@ -150,6 +162,16 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
     }
   }, [active?.channel.id, active?.currentSlot, nowMs, loadGuide]);
 
+  // Auto-flash the tune-in creator banner (~5s) on initial join, channel switch, and new video start
+  useEffect(() => {
+    if (!active) return;
+    const slotKey = `${active.channel.id}:${active.currentSlot?.id ?? 'none'}`;
+    if (lastAnnouncedSlotKeyRef.current !== slotKey) {
+      lastAnnouncedSlotKeyRef.current = slotKey;
+      flashOsd(5000);
+    }
+  }, [active?.channel.id, active?.currentSlot?.id, flashOsd]);
+
   const tuneToIndex = useCallback(
     (nextIdx: number) => {
       if (channels.length === 0) return;
@@ -159,7 +181,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
         setLastIndex(activeIndex);
         setActiveIndex(wrapped);
       }
-      flashOsd(4500);
+      flashOsd(5000);
     },
     [channels.length, activeIndex, flashOsd],
   );
@@ -556,13 +578,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
         if (needsUnmuteHint) {
           toggleMute();
         } else {
-          setShowOsd((s) => {
-            if (!s) {
-              flashOsd(4500);
-              return true;
-            }
-            return false;
-          });
+          toggleOsd();
         }
       } else if (action === 'back') {
         if (showOsd) {
@@ -590,6 +606,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
       recallLast,
       needsUnmuteHint,
       flashOsd,
+      toggleOsd,
       showOsd,
       toggleFullscreen,
     ],
@@ -688,7 +705,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
         void toggleFullscreen();
       } else if (e.key === 'i' || e.key === 'I') {
         e.preventDefault();
-        setShowOsd((s) => !s);
+        toggleOsd();
       } else if (e.key === 'Escape') {
         e.preventDefault();
         if (showGuide) {
@@ -721,6 +738,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
     toggleMute,
     toggleFullscreen,
     toggleGuide,
+    toggleOsd,
     showGuide,
     moveGuideFocus,
     guideFocusIndex,
@@ -800,7 +818,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
       <video
         ref={videoRef}
         playsInline
-        onClick={() => flashOsd(4000)}
+        onClick={toggleOsd}
         className="h-full w-full object-contain bg-black"
       />
 
@@ -815,9 +833,14 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
           <div className="font-mono text-lg font-bold tracking-wider text-sky-400">
             CH {active.channel.channel_number} · {active.channel.name}
           </div>
-          <div className="mt-1 max-w-lg truncate px-4 text-sm text-slate-300">
+          <div className="mt-1 max-w-lg truncate px-4 text-sm text-slate-200">
             {active.currentSlot?.title ?? 'Tuning broadcast…'}
           </div>
+          {active.currentSlot?.creatorName && (
+            <div className="mt-0.5 max-w-md truncate px-4 text-xs font-medium text-sky-300">
+              by {active.currentSlot.creatorName}
+            </div>
+          )}
           <div className="mt-4 flex items-center gap-2 text-xs text-slate-400">
             <span className="h-2 w-2 animate-ping rounded-full bg-sky-400" />
             Locking onto signal…
@@ -988,7 +1011,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
             {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
           </button>
           <button
-            onClick={() => setShowOsd((s) => !s)}
+            onClick={toggleOsd}
             title="Toggle Info OSD (I)"
             className="rounded-lg border border-white/15 bg-black/50 p-2 text-slate-200 backdrop-blur hover:bg-white/15"
           >
@@ -997,24 +1020,44 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
         </div>
       </div>
 
-      {/* Bottom Retro Cable OSD Banner */}
+      {/* Bottom Retro Cable Tune-In Lower-Third OSD Banner */}
       <div
-        className={`pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/65 to-transparent px-6 pb-6 pt-14 transition-opacity duration-300 ${
+        className={`pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-6 pb-6 pt-16 transition-opacity duration-300 ${
           showOsd && !showGuide ? 'opacity-100' : 'opacity-0'
         }`}
       >
-        <div className="mx-auto flex max-w-5xl items-end gap-4 rounded-2xl border border-white/15 bg-slate-950/80 p-4 shadow-2xl backdrop-blur-md">
-          <img
-            src={active.logoUrl}
-            alt={active.channel.name}
-            className="h-16 w-28 shrink-0 rounded-lg border border-white/10 bg-slate-900 object-contain p-1"
-          />
+        <div className="mx-auto flex max-w-5xl items-center gap-4 rounded-2xl border border-white/15 bg-slate-950/85 p-4 shadow-2xl backdrop-blur-md">
+          <div className="relative h-20 w-32 shrink-0 overflow-hidden rounded-lg border border-white/10 bg-slate-900">
+            <img
+              src={active.currentSlot?.thumbnail_url || active.logoUrl}
+              alt={active.currentSlot?.creatorName || active.channel.name}
+              className={`h-full w-full ${active.currentSlot?.thumbnail_url ? 'object-cover' : 'object-contain p-1'}`}
+            />
+            {active.currentSlot?.thumbnail_url && (
+              <img
+                src={active.logoUrl}
+                alt={active.channel.name}
+                className="absolute bottom-1 right-1 h-5 w-8 rounded border border-white/20 bg-slate-950/90 object-contain p-0.5 shadow"
+              />
+            )}
+          </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded bg-sky-500/20 px-2 py-0.5 font-mono text-sm font-bold text-sky-400 ring-1 ring-sky-500/40">
                 CH {active.channel.channel_number}
               </span>
               <span className="text-sm font-semibold text-slate-200">{active.channel.name}</span>
+              {active.channel.channel_tempo === 'news_desk' && (
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ring-1 ${
+                    active.channel.expires_at
+                      ? 'bg-amber-500/20 text-amber-300 ring-amber-400/40'
+                      : 'bg-cyan-500/20 text-cyan-300 ring-cyan-400/40'
+                  }`}
+                >
+                  {active.channel.expires_at ? 'LIVE EVENT' : 'NEWS DESK'}
+                </span>
+              )}
               {active.currentSlot?.item_type === 'youtube_live' && (
                 <span className="rounded bg-rose-600/90 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
                   LIVE
@@ -1028,6 +1071,15 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
             <div className="mt-1 truncate text-lg font-semibold text-white">
               {active.currentSlot?.title ?? 'Standby / Off Air'}
             </div>
+
+            {active.currentSlot?.creatorName && (
+              <div className="mt-0.5 flex items-center gap-2 truncate text-sm font-medium text-sky-300">
+                <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-sky-300 ring-1 ring-sky-500/30">
+                  Creator
+                </span>
+                <span className="truncate">by {active.currentSlot.creatorName}</span>
+              </div>
+            )}
 
             {/* Progress bar */}
             {active.currentSlot && (
@@ -1048,7 +1100,10 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
               <div className="mt-1.5 truncate text-xs text-slate-400">
                 <span className="font-semibold text-slate-300">UP NEXT</span>{' '}
                 <span className="font-mono text-sky-400">{formatClock(active.nextSlot.start_time)}</span> ·{' '}
-                {active.nextSlot.title}
+                <span className="text-slate-200">{active.nextSlot.title}</span>
+                {active.nextSlot.creatorName && (
+                  <span className="text-sky-300/90"> · by {active.nextSlot.creatorName}</span>
+                )}
               </div>
             )}
           </div>
@@ -1140,6 +1195,11 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
                     <div className="truncate text-xs text-white/90">
                       {item.currentSlot?.title ?? 'Off Air / Standby'}
                     </div>
+                    {item.currentSlot?.creatorName && (
+                      <div className="truncate text-[11px] text-sky-300/90">
+                        by {item.currentSlot.creatorName}
+                      </div>
+                    )}
                     {item.nextSlot && (
                       <div className="truncate text-[11px] text-slate-400">
                         Next {formatClock(item.nextSlot.start_time)}: {item.nextSlot.title}

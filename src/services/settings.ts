@@ -29,6 +29,7 @@ export interface AppSettings {
   director_last_attempt_at: string;
   xtream_username: string;
   xtream_password: string;
+  overnight_scout_last_run_at: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -55,6 +56,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   director_last_attempt_at: '',
   xtream_username: 'flowtube',
   xtream_password: 'flowtube',
+  overnight_scout_last_run_at: '',
 };
 
 export function getSettings(db: DB): AppSettings {
@@ -148,6 +150,7 @@ export function getSettings(db: DB): AppSettings {
     xtream_password: map.has('xtream_password')
       ? (map.get('xtream_password') ?? '')
       : process.env.XTREAM_PASSWORD ?? DEFAULT_SETTINGS.xtream_password,
+    overnight_scout_last_run_at: map.get('overnight_scout_last_run_at') ?? '',
   };
 }
 

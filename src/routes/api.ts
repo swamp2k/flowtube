@@ -2,7 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config.js';
-import type { DB, DaypartRow, ScheduleSlotRow, TvChannelRow, YoutubeSourceRow } from '../db/index.js';
+import type {
+  ChannelTempo,
+  DB,
+  DaypartRow,
+  DirectorDraftRow,
+  ScheduleSlotRow,
+  TvChannelRow,
+  YoutubeSourceRow,
+} from '../db/index.js';
 import { getSettings, updateSettings, type AppSettings } from '../services/settings.js';
 import { reevaluateAllVideos } from '../services/bouncer.js';
 import {
@@ -17,13 +25,18 @@ import {
   upsertSources,
   type ParsedChannelInput,
 } from '../services/youtube.js';
-import { getCurrentSlot, rebuildAllSchedules } from '../services/scheduler.js';
+import { getCurrentSlot, rebuildAllSchedules, rebuildChannelSchedule } from '../services/scheduler.js';
 import { rewritePendingTitles } from '../services/titleRewriter.js';
+import { evaluatePendingChannelFilters } from '../services/topicFilter.js';
 import {
   applyDirectorDraft,
+  applyScoutChannelDraft,
   discardDirectorDraft,
+  getScoutJob,
   listDirectorDrafts,
   proposeInitialLineup,
+  startScoutChannelJob,
+  type ScoutedChannelProposal,
 } from '../services/director.js';
 import { runDirectorRatingsReview } from '../services/ratingsReview.js';
 import { testPaseoConnection } from '../services/llm.js';
@@ -237,11 +250,14 @@ export function registerApiRoutes(
     if (!source) return reply.code(404).send({ error: 'Source not found' });
     const res = await pollSource(db, source);
     let titlesRewritten = 0;
+    let filtersEvaluated = 0;
     if (res.addedVideoIds.length > 0) {
       const rw = await rewritePendingTitles(db, { videoIds: res.addedVideoIds });
       titlesRewritten = rw.rewritten;
+      const tf = await evaluatePendingChannelFilters(db, { videoIds: res.addedVideoIds });
+      filtersEvaluated = tf.allowed + tf.rejected;
     }
-    return { ...res, titlesRewritten };
+    return { ...res, titlesRewritten, filtersEvaluated };
   });
 
   // Prune legacy YouTube Shorts from cached videos + rebuild future EPG
@@ -275,27 +291,69 @@ export function registerApiRoutes(
     return reply.code(201).send(res);
   });
 
+  // Async AI Director "Scout a Channel" workflow (draft-only)
+  app.post<{ Body?: { topic?: string; tempoHint?: 'auto' | 'evergreen' | 'news_desk' } }>(
+    '/api/director/scout',
+    async (req, reply) => {
+      const topic = req.body?.topic?.trim() ?? '';
+      if (!topic) {
+        return reply.code(400).send({ error: 'topic is required' });
+      }
+      const settings = getSettings(db);
+      if (settings.llm_provider === 'disabled') {
+        return reply.code(400).send({
+          error: 'LLM provider is disabled. Configure an AI provider in Settings first.',
+          disabled: true,
+        });
+      }
+      const tempoHint =
+        req.body?.tempoHint === 'evergreen' || req.body?.tempoHint === 'news_desk'
+          ? req.body.tempoHint
+          : 'auto';
+      const job = startScoutChannelJob(db, { topic, tempoHint });
+      return reply.code(202).send(job);
+    },
+  );
+
+  app.get<{ Params: { jobId: string } }>('/api/director/scout/:jobId', async (req, reply) => {
+    const job = getScoutJob(req.params.jobId);
+    if (!job) {
+      return reply.code(404).send({ error: 'Scout job not found' });
+    }
+    return job;
+  });
+
   app.get('/api/director/drafts', async () => {
     const drafts = listDirectorDrafts(db);
     const latestPending = drafts.find((d) => d.status === 'pending') ?? null;
     return { drafts, latestPending };
   });
 
-  app.post<{ Params: { id: string }; Body?: { channels?: unknown } }>(
-    '/api/director/drafts/:id/apply',
-    async (req, reply) => {
-      const id = Number(req.params.id);
-      if (!Number.isInteger(id) || id <= 0) {
-        return reply.code(400).send({ error: 'Invalid draft id' });
+  app.post<{
+    Params: { id: string };
+    Body?: { channels?: unknown; scoutChannel?: Partial<ScoutedChannelProposal> };
+  }>('/api/director/drafts/:id/apply', async (req, reply) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return reply.code(400).send({ error: 'Invalid draft id' });
+    }
+    try {
+      const draftRow = db.prepare('SELECT kind FROM director_drafts WHERE id = ?').get(id) as
+        | Pick<DirectorDraftRow, 'kind'>
+        | undefined;
+      if (!draftRow) {
+        return reply.code(404).send({ error: 'Director draft not found.' });
       }
-      try {
-        const result = await applyDirectorDraft(db, id, req.body?.channels);
+      if (draftRow.kind === 'scout_channel') {
+        const result = await applyScoutChannelDraft(db, id, req.body?.scoutChannel);
         return result;
-      } catch (err) {
-        return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
       }
-    },
-  );
+      const result = await applyDirectorDraft(db, id, req.body?.channels);
+      return result;
+    } catch (err) {
+      return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
 
   app.post<{ Params: { id: string } }>('/api/director/drafts/:id/discard', async (req, reply) => {
     const id = Number(req.params.id);
@@ -363,6 +421,12 @@ export function registerApiRoutes(
       repeat_cooldown_hours?: number;
       broadcast_start_hour?: string | null;
       broadcast_end_hour?: string | null;
+      show_bible?: string | null;
+      channel_tempo?: ChannelTempo;
+      max_video_age_hours?: number | null;
+      expires_at?: string | null;
+      scout_topic?: string | null;
+      overnight_scout_enabled?: boolean;
       sourceIds?: number[];
     };
   }>('/api/channels', async (req, reply) => {
@@ -371,12 +435,25 @@ export function registerApiRoutes(
       return reply.code(400).send({ error: 'channel_number (integer) and name are required' });
     }
 
+    const maxAgeHours =
+      b.max_video_age_hours !== undefined &&
+      b.max_video_age_hours !== null &&
+      Number(b.max_video_age_hours) > 0
+        ? Math.round(Number(b.max_video_age_hours))
+        : null;
+    const expiresAt = (() => {
+      if (!b.expires_at?.trim()) return null;
+      const d = new Date(b.expires_at.trim());
+      return Number.isNaN(d.getTime()) ? null : d.toISOString();
+    })();
+    const channelTempo: ChannelTempo = b.channel_tempo === 'news_desk' ? 'news_desk' : 'evergreen';
+
     try {
       const info = db
         .prepare(
           `INSERT INTO tv_channels
-            (channel_number, name, logo_url, channel_mode, channel_mode_config, post_prime_source, post_prime_config, post_prime_start, allow_movie_overrun, enabled, rewrite_titles, loop_pool, repeat_cooldown_hours, broadcast_start_hour, broadcast_end_hour)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (channel_number, name, logo_url, channel_mode, channel_mode_config, post_prime_source, post_prime_config, post_prime_start, allow_movie_overrun, enabled, rewrite_titles, loop_pool, repeat_cooldown_hours, broadcast_start_hour, broadcast_end_hour, show_bible, channel_tempo, max_video_age_hours, expires_at, scout_topic, overnight_scout_enabled)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           Number(b.channel_number),
@@ -394,6 +471,12 @@ export function registerApiRoutes(
           b.repeat_cooldown_hours !== undefined ? Number(b.repeat_cooldown_hours) : 24,
           b.broadcast_start_hour?.trim() || null,
           b.broadcast_end_hour?.trim() || null,
+          b.show_bible?.trim() || null,
+          channelTempo,
+          maxAgeHours,
+          expiresAt,
+          b.scout_topic?.trim() || null,
+          b.overnight_scout_enabled ? 1 : 0,
         );
 
       const channelId = Number(info.lastInsertRowid);
@@ -429,6 +512,12 @@ export function registerApiRoutes(
       repeat_cooldown_hours?: number;
       broadcast_start_hour?: string | null;
       broadcast_end_hour?: string | null;
+      show_bible?: string | null;
+      channel_tempo?: ChannelTempo;
+      max_video_age_hours?: number | null;
+      expires_at?: string | null;
+      scout_topic?: string | null;
+      overnight_scout_enabled?: boolean;
       sourceIds?: number[];
     };
   }>('/api/channels/:id', async (req, reply) => {
@@ -439,13 +528,36 @@ export function registerApiRoutes(
     if (!existing) return reply.code(404).send({ error: 'Channel not found' });
 
     const b = req.body ?? {};
+    const nextMaxAge =
+      b.max_video_age_hours !== undefined
+        ? b.max_video_age_hours !== null && Number(b.max_video_age_hours) > 0
+          ? Math.round(Number(b.max_video_age_hours))
+          : null
+        : existing.max_video_age_hours;
+    const nextExpiresAt =
+      b.expires_at !== undefined
+        ? (() => {
+            if (!b.expires_at?.trim()) return null;
+            const d = new Date(b.expires_at.trim());
+            return Number.isNaN(d.getTime()) ? null : d.toISOString();
+          })()
+        : existing.expires_at;
+    const nextTempo: ChannelTempo =
+      b.channel_tempo !== undefined
+        ? b.channel_tempo === 'news_desk'
+          ? 'news_desk'
+          : 'evergreen'
+        : existing.channel_tempo || 'evergreen';
+
     const tx = db.transaction(() => {
       db.prepare(
         `UPDATE tv_channels
          SET channel_number = ?, name = ?, logo_url = ?, channel_mode = ?, channel_mode_config = ?,
              post_prime_source = ?, post_prime_config = ?, post_prime_start = ?, allow_movie_overrun = ?, enabled = ?,
              rewrite_titles = ?, loop_pool = ?, repeat_cooldown_hours = ?,
-             broadcast_start_hour = ?, broadcast_end_hour = ?
+             broadcast_start_hour = ?, broadcast_end_hour = ?,
+             show_bible = ?, channel_tempo = ?, max_video_age_hours = ?, expires_at = ?,
+             scout_topic = ?, overnight_scout_enabled = ?
          WHERE id = ?`,
       ).run(
         b.channel_number !== undefined ? Number(b.channel_number) : existing.channel_number,
@@ -465,6 +577,16 @@ export function registerApiRoutes(
         b.repeat_cooldown_hours !== undefined ? Number(b.repeat_cooldown_hours) : existing.repeat_cooldown_hours,
         b.broadcast_start_hour !== undefined ? (b.broadcast_start_hour?.trim() || null) : existing.broadcast_start_hour,
         b.broadcast_end_hour !== undefined ? (b.broadcast_end_hour?.trim() || null) : existing.broadcast_end_hour,
+        b.show_bible !== undefined ? (b.show_bible?.trim() || null) : existing.show_bible,
+        nextTempo,
+        nextMaxAge,
+        nextExpiresAt,
+        b.scout_topic !== undefined ? (b.scout_topic?.trim() || null) : existing.scout_topic,
+        b.overnight_scout_enabled !== undefined
+          ? b.overnight_scout_enabled
+            ? 1
+            : 0
+          : existing.overnight_scout_enabled,
         id,
       );
 
@@ -560,6 +682,33 @@ export function registerApiRoutes(
     return { ok: true, logo_url: null };
   });
 
+  // Manually trigger or re-run Show Bible filtering for a channel and refresh its future schedule
+  app.post<{ Params: { id: string }; Body?: { forceReevaluate?: boolean } }>(
+    '/api/channels/:id/filter-eval',
+    async (req, reply) => {
+      const id = Number(req.params.id);
+      const ch = db.prepare('SELECT * FROM tv_channels WHERE id = ?').get(id) as
+        | TvChannelRow
+        | undefined;
+      if (!ch) return reply.code(404).send({ error: 'Channel not found' });
+      if (!ch.show_bible || !ch.show_bible.trim()) {
+        return reply.code(400).send({ error: 'Channel has no Show Bible configured.' });
+      }
+      const filterRes = await evaluatePendingChannelFilters(db, {
+        channelId: id,
+        forceReevaluate: req.body?.forceReevaluate !== false,
+      });
+      if (filterRes.skippedDisabled) {
+        return reply.code(400).send({
+          error: 'LLM provider is disabled. Configure an AI provider in Settings first.',
+          disabled: true,
+        });
+      }
+      const slotsCreated = await rebuildChannelSchedule(db, ch, { preserveCurrentSlot: true });
+      return { ...filterRes, slotsCreated };
+    },
+  );
+
   // Per-channel Dayparts
   app.post<{
     Params: { id: string };
@@ -623,25 +772,51 @@ export function registerApiRoutes(
   // Lightweight JSON EPG Guide for the built-in /watch Surf Player
   app.get('/api/epg/guide', async () => {
     const now = new Date();
-    const nowIso = now.toISOString();
+    const nowIso = toSqliteIso(now);
     const channels = db
       .prepare('SELECT * FROM tv_channels WHERE enabled = 1 ORDER BY channel_number ASC')
       .all() as TvChannelRow[];
 
-    const upcomingStmt = db.prepare(
-      `SELECT * FROM schedule_slots
-       WHERE tv_channel_id = ? AND start_time >= ?
-       ORDER BY start_time ASC LIMIT 4`,
+    type GuideSlotRow = ScheduleSlotRow & {
+      creator_name: string | null;
+      source_id: number | null;
+    };
+
+    const currentStmt = db.prepare(
+      `SELECT s.*, ys.name AS creator_name, ys.id AS source_id
+       FROM schedule_slots s
+       LEFT JOIN videos v ON s.item_type = 'youtube' AND v.yt_video_id = s.external_id
+       LEFT JOIN youtube_sources ys ON ys.id = v.youtube_source_id
+       WHERE s.tv_channel_id = ? AND s.start_time <= ? AND s.end_time > ?
+       ORDER BY s.start_time DESC LIMIT 1`,
     );
 
+    const upcomingStmt = db.prepare(
+      `SELECT s.*, ys.name AS creator_name, ys.id AS source_id
+       FROM schedule_slots s
+       LEFT JOIN videos v ON s.item_type = 'youtube' AND v.yt_video_id = s.external_id
+       LEFT JOIN youtube_sources ys ON ys.id = v.youtube_source_id
+       WHERE s.tv_channel_id = ? AND s.start_time >= ?
+       ORDER BY s.start_time ASC LIMIT 4`,
+    );
+
+    const formatGuideSlot = (row: GuideSlotRow) => {
+      const { creator_name, source_id, ...slot } = row;
+      return {
+        ...slot,
+        creatorName: slot.item_type === 'youtube' ? (creator_name ?? null) : null,
+        sourceId: slot.item_type === 'youtube' ? (source_id ?? null) : null,
+      };
+    };
+
     return {
-      now: nowIso,
+      now: now.toISOString(),
       channels: channels.map((ch) => {
-        const currentSlot = getCurrentSlot(db, ch.id, now);
-        const upcomingSlots = upcomingStmt.all(
-          ch.id,
-          currentSlot ? currentSlot.end_time : nowIso,
-        ) as ScheduleSlotRow[];
+        const rawCurrent = currentStmt.get(ch.id, nowIso, nowIso) as GuideSlotRow | undefined;
+        const currentSlot = rawCurrent ? formatGuideSlot(rawCurrent) : null;
+        const upcomingSlots = (
+          upcomingStmt.all(ch.id, currentSlot ? currentSlot.end_time : nowIso) as GuideSlotRow[]
+        ).map(formatGuideSlot);
         const nextSlot = upcomingSlots[0] ?? null;
         const logoUrl = ch.logo_url?.trim() || `/art/channel/${ch.id}.png`;
         return {

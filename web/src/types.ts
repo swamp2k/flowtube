@@ -3,6 +3,9 @@ export type HwAccelMode = 'auto' | 'nvenc' | 'vaapi' | 'cpu';
 export type StreamQuality = '480p' | '720p' | '1080p' | '1440p' | '4k';
 export type LlmProvider = 'disabled' | 'openai' | 'anthropic' | 'gemini' | 'paseo';
 export type ChannelMode = 'youtube' | 'plex_247' | 'jellyfin_247' | 'youtube_live';
+export type YoutubeSourceType = 'channel' | 'playlist';
+export type PollPriority = 'normal' | 'hourly';
+export type ChannelTempo = 'evergreen' | 'news_desk';
 export type PostPrimeSource =
   | 'off'
   | 'library_genre'
@@ -41,6 +44,8 @@ export interface YoutubeSource {
   yt_channel_id: string;
   name: string;
   rss_url: string;
+  source_type?: YoutubeSourceType;
+  poll_priority?: PollPriority;
   last_polled_at: string | null;
   enabled: number;
   video_count?: number;
@@ -68,14 +73,80 @@ export interface DirectorProposedChannel {
   broadcast_end_hour: string | null;
   source_ids: number[];
   rationale: string;
+  show_bible?: string | null;
+  channel_tempo?: ChannelTempo;
+  max_video_age_hours?: number | null;
+  expires_at?: string | null;
+  scout_topic?: string | null;
+  overnight_scout_enabled?: boolean;
+}
+
+export interface ScoutedSourceSample {
+  yt_video_id: string;
+  title: string;
+  decision: 'allow' | 'reject';
+  reason: string | null;
+}
+
+export interface ScoutedProposedSource {
+  yt_channel_id: string;
+  channel_id: string;
+  name: string;
+  rss_url: string;
+  source_type: YoutubeSourceType;
+  playlist_id: string | null;
+  playlist_title: string | null;
+  rationale: string;
+  selected: boolean;
+  sample_titles: ScoutedSourceSample[];
+}
+
+export interface ScoutedChannelProposal {
+  target_channel_id?: number | null;
+  channel_number: number;
+  name: string;
+  vibe: string;
+  channel_tempo: ChannelTempo;
+  show_bible: string;
+  max_video_age_hours: number | null;
+  expires_at: string | null;
+  scout_topic: string;
+  overnight_scout_enabled: boolean;
+  rewrite_titles: boolean;
+  loop_pool: boolean;
+  repeat_cooldown_hours: number;
+  broadcast_start_hour: string | null;
+  broadcast_end_hour: string | null;
+  sources: ScoutedProposedSource[];
+}
+
+export interface ScoutDraftPayload {
+  director_memo: string;
+  channel: ScoutedChannelProposal;
+}
+
+export type ScoutJobStatus = 'queued' | 'planning' | 'crawling' | 'curating' | 'completed' | 'failed';
+
+export interface ScoutJobState {
+  jobId: string;
+  topic: string;
+  tempoHint: 'auto' | 'evergreen' | 'news_desk';
+  status: ScoutJobStatus;
+  step: string;
+  progressPct: number;
+  draftId: number | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface DirectorDraft {
   id: number;
-  kind: 'initial_lineup' | 'ratings_review';
+  kind: 'initial_lineup' | 'ratings_review' | 'scout_channel';
   status: 'pending' | 'applied' | 'discarded';
   director_memo: string;
   channels: DirectorProposedChannel[];
+  scout?: ScoutDraftPayload;
   created_at: string;
   applied_at: string | null;
 }
@@ -118,6 +189,12 @@ export interface TvChannel {
   repeat_cooldown_hours: number;
   broadcast_start_hour: string | null;
   broadcast_end_hour: string | null;
+  show_bible?: string | null;
+  channel_tempo?: ChannelTempo;
+  max_video_age_hours?: number | null;
+  expires_at?: string | null;
+  scout_topic?: string | null;
+  overnight_scout_enabled?: number;
   sourceIds: number[];
   dayparts: Daypart[];
 }
@@ -133,6 +210,8 @@ export interface ScheduleSlot {
   start_time: string;
   end_time: string;
   duration_sec: number;
+  creatorName?: string | null;
+  sourceId?: number | null;
 }
 
 export interface EpgGuideChannel {

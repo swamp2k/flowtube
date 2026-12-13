@@ -60,13 +60,15 @@ export function generateXmltv(db: DB, baseUrl?: string): string {
 
   const slots = db
     .prepare(
-      `SELECT s.*, c.channel_number
+      `SELECT s.*, c.channel_number, ys.name AS creator_name
        FROM schedule_slots s
        INNER JOIN tv_channels c ON c.id = s.tv_channel_id
+       LEFT JOIN videos v ON s.item_type = 'youtube' AND v.yt_video_id = s.external_id
+       LEFT JOIN youtube_sources ys ON ys.id = v.youtube_source_id
        WHERE c.enabled = 1
        ORDER BY c.channel_number ASC, s.start_time ASC`,
     )
-    .all() as Array<ScheduleSlotRow & { channel_number: number }>;
+    .all() as Array<ScheduleSlotRow & { channel_number: number; creator_name: string | null }>;
 
   const out: string[] = [
     '<?xml version="1.0" encoding="UTF-8"?>',
@@ -93,6 +95,9 @@ export function generateXmltv(db: DB, baseUrl?: string): string {
       `  <programme start="${start}" stop="${stop}" channel="${escapeXml(chanId)}">`,
     );
     out.push(`    <title lang="en">${escapeXml(s.title)}</title>`);
+    if (s.item_type === 'youtube' && s.creator_name && s.creator_name.trim()) {
+      out.push(`    <sub-title lang="en">${escapeXml(s.creator_name.trim())}</sub-title>`);
+    }
     if (s.description) {
       out.push(`    <desc lang="en">${escapeXml(s.description.slice(0, 1000))}</desc>`);
     }

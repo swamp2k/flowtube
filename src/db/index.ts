@@ -5,11 +5,18 @@ import Database from 'better-sqlite3';
 
 export type DB = Database.Database;
 
+export type YoutubeSourceType = 'channel' | 'playlist';
+export type PollPriority = 'normal' | 'hourly';
+export type ChannelTempo = 'evergreen' | 'news_desk';
+export type DirectorDraftKind = 'initial_lineup' | 'ratings_review' | 'scout_channel';
+
 export interface YoutubeSourceRow {
   id: number;
   yt_channel_id: string;
   name: string;
   rss_url: string;
+  source_type: YoutubeSourceType;
+  poll_priority: PollPriority;
   last_polled_at: string | null;
   enabled: number;
   uploads_per_month: number;
@@ -43,6 +50,12 @@ export interface TvChannelRow {
   broadcast_end_hour: string | null;
   channel_mode: ChannelMode;
   channel_mode_config: string;
+  show_bible: string | null;
+  channel_tempo: ChannelTempo;
+  max_video_age_hours: number | null;
+  expires_at: string | null;
+  scout_topic: string | null;
+  overnight_scout_enabled: number;
 }
 
 export interface DaypartRow {
@@ -91,11 +104,21 @@ export interface TuneEventRow {
   ended_at: string;
   duration_sec: number;
   is_surf_flip: number;
+  yt_video_id: string | null;
+  youtube_source_id: number | null;
+}
+
+export interface ChannelVideoFilterRow {
+  tv_channel_id: number;
+  yt_video_id: string;
+  decision: 'allow' | 'reject';
+  reason: string | null;
+  evaluated_at: string;
 }
 
 export interface DirectorDraftRow {
   id: number;
-  kind: 'initial_lineup' | 'ratings_review';
+  kind: DirectorDraftKind;
   status: 'pending' | 'applied' | 'discarded';
   director_memo: string;
   proposal_json: string;
@@ -116,13 +139,15 @@ function ensureColumn(db: DB, table: string, column: string, definition: string)
  * Idempotent schema migrations for existing SQLite databases.
  */
 function runMigrations(db: DB): void {
-  // youtube_sources hygiene metadata
+  // youtube_sources hygiene metadata + Phase 1 playlist/priority fields
   ensureColumn(db, 'youtube_sources', 'uploads_per_month', 'REAL DEFAULT 0');
   ensureColumn(db, 'youtube_sources', 'avg_duration_sec', 'INTEGER DEFAULT 0');
   ensureColumn(db, 'youtube_sources', 'last_upload_at', 'DATETIME');
   ensureColumn(db, 'youtube_sources', 'is_dormant', 'INTEGER DEFAULT 0');
+  ensureColumn(db, 'youtube_sources', 'source_type', "TEXT DEFAULT 'channel'");
+  ensureColumn(db, 'youtube_sources', 'poll_priority', "TEXT DEFAULT 'normal'");
 
-  // tv_channels curation & loop/broadcast rules
+  // tv_channels curation, loop/broadcast rules & Phase 1 Show Bible / Tempo / Scout metadata
   ensureColumn(db, 'tv_channels', 'rewrite_titles', 'INTEGER DEFAULT 0');
   ensureColumn(db, 'tv_channels', 'loop_pool', 'INTEGER DEFAULT 1');
   ensureColumn(db, 'tv_channels', 'repeat_cooldown_hours', 'INTEGER DEFAULT 24');
@@ -130,9 +155,19 @@ function runMigrations(db: DB): void {
   ensureColumn(db, 'tv_channels', 'broadcast_end_hour', 'TEXT');
   ensureColumn(db, 'tv_channels', 'channel_mode', "TEXT DEFAULT 'youtube'");
   ensureColumn(db, 'tv_channels', 'channel_mode_config', "TEXT DEFAULT '{}'");
+  ensureColumn(db, 'tv_channels', 'show_bible', 'TEXT');
+  ensureColumn(db, 'tv_channels', 'channel_tempo', "TEXT DEFAULT 'evergreen'");
+  ensureColumn(db, 'tv_channels', 'max_video_age_hours', 'INTEGER');
+  ensureColumn(db, 'tv_channels', 'expires_at', 'DATETIME');
+  ensureColumn(db, 'tv_channels', 'scout_topic', 'TEXT');
+  ensureColumn(db, 'tv_channels', 'overnight_scout_enabled', 'INTEGER DEFAULT 0');
 
   // videos epg_title (keep `title` as the immutable original YouTube title)
   ensureColumn(db, 'videos', 'epg_title', 'TEXT');
+
+  // tune_events creator/video attribution groundwork
+  ensureColumn(db, 'tune_events', 'yt_video_id', 'TEXT');
+  ensureColumn(db, 'tune_events', 'youtube_source_id', 'INTEGER');
 }
 
 export function openDatabase(dbPath: string): DB {

@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { XMLParser } from 'fast-xml-parser';
-import type { DB, YoutubeSourceRow } from '../db/index.js';
+import type { DB, PollPriority, YoutubeSourceRow, YoutubeSourceType } from '../db/index.js';
 import { scoreVideo } from './bouncer.js';
 import { rewritePendingTitles } from './titleRewriter.js';
+import { evaluatePendingChannelFilters } from './topicFilter.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,6 +20,8 @@ export interface ParsedChannelInput {
   ytChannelId: string;
   name: string;
   rssUrl: string;
+  sourceType?: YoutubeSourceType;
+  pollPriority?: PollPriority;
 }
 
 export interface YoutubeChannelSearchResult {
@@ -30,6 +33,30 @@ export interface YoutubeChannelSearchResult {
   description: string;
 }
 
+export interface YoutubeVideoSearchResult {
+  ytVideoId: string;
+  title: string;
+  channelId: string;
+  channelName: string;
+  durationText: string | null;
+  publishedText: string | null;
+}
+
+export interface YoutubeChannelPlaylist {
+  playlistId: string;
+  title: string;
+  videoCount: number | null;
+}
+
+export type YoutubeRecencyFilter = 'today' | 'week' | 'month';
+
+export const YT_SEARCH_SP = {
+  TODAY: 'EgQIAhAB',
+  WEEK: 'EgQIAxAB',
+  MONTH: 'EgQIBBAB',
+  VIDEO_ONLY: 'EgIQAQ==',
+} as const;
+
 export interface RssVideoEntry {
   ytVideoId: string;
   title: string;
@@ -40,8 +67,37 @@ export interface RssVideoEntry {
   ratingAverage: number | null;
 }
 
-export function buildRssUrl(ytChannelId: string): string {
-  return `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(ytChannelId)}`;
+export function makePlaylistSourceKey(playlistId: string): string {
+  const clean = playlistId.trim().replace(/^playlist:/i, '').replace(/^VL/, '');
+  return `playlist:${clean}`;
+}
+
+export function parsePlaylistSourceKey(key: string): string | null {
+  const m = /^playlist:([\w-]+)$/i.exec(key.trim());
+  return m ? m[1] : null;
+}
+
+export function buildRssUrl(ytChannelIdOrKey: string, sourceType?: YoutubeSourceType): string {
+  const pl = parsePlaylistSourceKey(ytChannelIdOrKey);
+  if (pl) {
+    return `https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(pl)}`;
+  }
+  if (sourceType === 'playlist') {
+    return `https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(ytChannelIdOrKey)}`;
+  }
+  return `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(ytChannelIdOrKey)}`;
+}
+
+/**
+ * Gentle random delay between YouTube HTML/RSS requests to reduce rate-limit risk.
+ */
+export async function sleepJitter(minMs = 400, maxMs = 800): Promise<void> {
+  if (maxMs <= 0) return;
+  const low = Math.max(0, Math.min(minMs, maxMs));
+  const high = Math.max(low, maxMs);
+  const delay = low + Math.floor(Math.random() * (high - low + 1));
+  if (delay <= 0) return;
+  await new Promise((resolve) => setTimeout(resolve, delay));
 }
 
 /**
@@ -290,29 +346,101 @@ export async function searchYoutubeChannels(
 }
 
 /**
+ * Extract `ytInitialData` JSON object from YouTube HTML pages.
+ */
+export function extractYtInitialData(html: string): unknown | null {
+  const markers = [
+    'var ytInitialData = ',
+    'window["ytInitialData"] = ',
+    "window['ytInitialData'] = ",
+  ];
+
+  let jsonStart = -1;
+  for (const m of markers) {
+    const idx = html.indexOf(m);
+    if (idx !== -1) {
+      jsonStart = idx + m.length;
+      break;
+    }
+  }
+  if (jsonStart === -1) return null;
+
+  const scriptEnd = html.indexOf(';</script>', jsonStart);
+  if (scriptEnd !== -1) {
+    try {
+      return JSON.parse(html.slice(jsonStart, scriptEnd));
+    } catch {
+      // fall through to brace-balanced extraction
+    }
+  }
+
+  const firstBrace = html.indexOf('{', jsonStart);
+  if (firstBrace === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = firstBrace; i < html.length; i++) {
+    const ch = html[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        try {
+          return JSON.parse(html.slice(firstBrace, i + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+function extractYtText(node: unknown): string {
+  if (typeof node === 'string') return node.trim();
+  if (!node || typeof node !== 'object') return '';
+  const rec = node as Record<string, unknown>;
+  if (typeof rec.simpleText === 'string') return rec.simpleText.trim();
+  if (typeof rec.content === 'string') return rec.content.trim();
+  if (Array.isArray(rec.runs)) {
+    return rec.runs
+      .map((r) => (r && typeof r === 'object' && typeof (r as { text?: unknown }).text === 'string'
+        ? (r as { text: string }).text
+        : ''))
+      .join('')
+      .trim();
+  }
+  return '';
+}
+
+function parseCountText(text: string): number | null {
+  const digits = text.replace(/[^\d]/g, '');
+  if (!digits) return null;
+  const n = Number(digits);
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
  * Extract channelRenderer entries from YouTube search HTML (`ytInitialData`).
  */
 export function parseChannelSearchHtml(html: string): YoutubeChannelSearchResult[] {
-  const marker = 'var ytInitialData = ';
-  const altMarker = 'window["ytInitialData"] = ';
-  let idx = html.indexOf(marker);
-  let startOffset = marker.length;
-  if (idx === -1) {
-    idx = html.indexOf(altMarker);
-    startOffset = altMarker.length;
-  }
-  if (idx === -1) return [];
-
-  const jsonStart = idx + startOffset;
-  const scriptEnd = html.indexOf(';</script>', jsonStart);
-  if (scriptEnd === -1) return [];
-
-  let data: unknown;
-  try {
-    data = JSON.parse(html.slice(jsonStart, scriptEnd));
-  } catch {
-    return [];
-  }
+  const data = extractYtInitialData(html);
+  if (!data) return [];
 
   const results: YoutubeChannelSearchResult[] = [];
   const seen = new Set<string>();
@@ -374,6 +502,322 @@ export function parseChannelSearchHtml(html: string): YoutubeChannelSearchResult
 
   walk(data);
   return results;
+}
+
+function extractChannelIdFromRuns(node: unknown): string | null {
+  if (!node || typeof node !== 'object') return null;
+  const runs = (node as { runs?: unknown[] }).runs;
+  if (!Array.isArray(runs)) return null;
+  for (const run of runs) {
+    if (!run || typeof run !== 'object') continue;
+    const browseId = (
+      run as { navigationEndpoint?: { browseEndpoint?: { browseId?: unknown } } }
+    ).navigationEndpoint?.browseEndpoint?.browseId;
+    if (typeof browseId === 'string' && /^UC[\w-]{20,}$/.test(browseId)) {
+      return browseId;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extract `videoRenderer` entries from YouTube search results HTML (`ytInitialData`).
+ * Filters out Shorts and entries without a valid creator `UC...` channelId.
+ */
+export function parseVideoSearchHtml(html: string, maxResults = 20): YoutubeVideoSearchResult[] {
+  const data = extractYtInitialData(html);
+  if (!data) return [];
+
+  const results: YoutubeVideoSearchResult[] = [];
+  const seen = new Set<string>();
+
+  function walk(node: unknown): void {
+    if (!node || typeof node !== 'object' || results.length >= maxResults) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    if (rec.videoRenderer && typeof rec.videoRenderer === 'object') {
+      const vr = rec.videoRenderer as Record<string, unknown>;
+      const ytVideoId = typeof vr.videoId === 'string' ? vr.videoId.trim() : '';
+      const nav = vr.navigationEndpoint as
+        | { reelWatchEndpoint?: unknown; commandMetadata?: { webCommandMetadata?: { url?: string } } }
+        | undefined;
+      const isShortNav =
+        Boolean(nav?.reelWatchEndpoint) ||
+        Boolean(nav?.commandMetadata?.webCommandMetadata?.url?.startsWith('/shorts/'));
+
+      const title = extractYtText(vr.title);
+      const channelId =
+        extractChannelIdFromRuns(vr.ownerText) ||
+        extractChannelIdFromRuns(vr.longBylineText) ||
+        extractChannelIdFromRuns(vr.shortBylineText) ||
+        (() => {
+          const thumbNav = (
+            vr.channelThumbnailSupportedRenderers as
+              | {
+                  channelThumbnailWithLinkRenderer?: {
+                    navigationEndpoint?: { browseEndpoint?: { browseId?: unknown } };
+                  };
+                }
+              | undefined
+          )?.channelThumbnailWithLinkRenderer?.navigationEndpoint?.browseEndpoint?.browseId;
+          return typeof thumbNav === 'string' && /^UC[\w-]{20,}$/.test(thumbNav) ? thumbNav : null;
+        })();
+
+      const channelName =
+        extractYtText(vr.ownerText) ||
+        extractYtText(vr.longBylineText) ||
+        extractYtText(vr.shortBylineText) ||
+        channelId ||
+        '';
+
+      if (
+        !isShortNav &&
+        /^[\w-]{11}$/.test(ytVideoId) &&
+        title &&
+        channelId &&
+        !seen.has(ytVideoId)
+      ) {
+        seen.add(ytVideoId);
+        const durationText = extractYtText(vr.lengthText) || null;
+        const publishedText = extractYtText(vr.publishedTimeText) || null;
+        results.push({
+          ytVideoId,
+          title,
+          channelId,
+          channelName,
+          durationText,
+          publishedText,
+        });
+      }
+      return;
+    }
+
+    for (const val of Object.values(rec)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  }
+
+  walk(data);
+  return results;
+}
+
+/**
+ * Search YouTube videos via `ytInitialData` without API keys or personal cookies.
+ */
+export async function searchYoutubeVideos(
+  query: string,
+  options: {
+    maxResults?: number;
+    sp?: string;
+    recency?: YoutubeRecencyFilter;
+    fetchFn?: typeof fetch;
+  } = {},
+): Promise<YoutubeVideoSearchResult[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const maxResults = Math.max(1, Math.min(options.maxResults ?? 15, 30));
+  const fetchFn = options.fetchFn ?? fetch;
+  const sp =
+    options.sp ??
+    (options.recency === 'today'
+      ? YT_SEARCH_SP.TODAY
+      : options.recency === 'week'
+        ? YT_SEARCH_SP.WEEK
+        : options.recency === 'month'
+          ? YT_SEARCH_SP.MONTH
+          : undefined);
+
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}${
+    sp ? `&sp=${encodeURIComponent(sp)}` : ''
+  }`;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetchFn(url, { signal: controller.signal, headers: YT_HEADERS });
+    clearTimeout(timer);
+    if (!res.ok) return [];
+    const html = await res.text();
+    return parseVideoSearchHtml(html, maxResults);
+  } catch {
+    return [];
+  }
+}
+
+function findFirstMatch(node: unknown, predicate: (rec: Record<string, unknown>) => string | null): string | null {
+  if (!node || typeof node !== 'object') return null;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const hit = findFirstMatch(item, predicate);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  const rec = node as Record<string, unknown>;
+  const direct = predicate(rec);
+  if (direct) return direct;
+  for (const val of Object.values(rec)) {
+    if (val && typeof val === 'object') {
+      const hit = findFirstMatch(val, predicate);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extract public playlists (`gridPlaylistRenderer`, `playlistRenderer`, and modern `lockupViewModel`)
+ * from a channel's `/playlists` HTML page.
+ */
+export function parseChannelPlaylistsHtml(html: string, maxPlaylists = 10): YoutubeChannelPlaylist[] {
+  const data = extractYtInitialData(html);
+  if (!data) return [];
+
+  const results: YoutubeChannelPlaylist[] = [];
+  const seen = new Set<string>();
+
+  function addPlaylist(rawId: string, title: string, countText: string | null): void {
+    const playlistId = rawId.trim().replace(/^VL/, '');
+    const cleanTitle = title.trim();
+    if (!playlistId || !/^[A-Za-z0-9_-]{10,}$/.test(playlistId) || !cleanTitle || seen.has(playlistId)) {
+      return;
+    }
+    seen.add(playlistId);
+    results.push({
+      playlistId,
+      title: cleanTitle,
+      videoCount: countText ? parseCountText(countText) : null,
+    });
+  }
+
+  function walk(node: unknown): void {
+    if (!node || typeof node !== 'object' || results.length >= maxPlaylists) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+
+    const legacy = (rec.gridPlaylistRenderer ?? rec.playlistRenderer) as Record<string, unknown> | undefined;
+    if (legacy && typeof legacy === 'object') {
+      const id = typeof legacy.playlistId === 'string' ? legacy.playlistId : '';
+      const title = extractYtText(legacy.title);
+      const countText =
+        extractYtText(legacy.videoCountShortText) || extractYtText(legacy.videoCountText) || null;
+      addPlaylist(id, title, countText);
+      return;
+    }
+
+    if (rec.lockupViewModel && typeof rec.lockupViewModel === 'object') {
+      const vm = rec.lockupViewModel as Record<string, unknown>;
+      const contentType = typeof vm.contentType === 'string' ? vm.contentType : '';
+      const contentId = typeof vm.contentId === 'string' ? vm.contentId : '';
+      const isPlaylistLockup =
+        contentType === 'LOCKUP_CONTENT_TYPE_PLAYLIST' ||
+        /^(?:VL)?PL[\w-]+$/.test(contentId);
+
+      if (isPlaylistLockup) {
+        const meta = vm.metadata as { lockupMetadataViewModel?: { title?: unknown } } | undefined;
+        const title = extractYtText(meta?.lockupMetadataViewModel?.title);
+
+        const navId = findFirstMatch(vm, (sub) => {
+          if (sub.watchEndpoint && typeof sub.watchEndpoint === 'object') {
+            const pid = (sub.watchEndpoint as { playlistId?: unknown }).playlistId;
+            if (typeof pid === 'string' && pid.trim()) return pid;
+          }
+          if (sub.browseEndpoint && typeof sub.browseEndpoint === 'object') {
+            const bid = (sub.browseEndpoint as { browseId?: unknown }).browseId;
+            if (typeof bid === 'string' && /^(?:VL)?PL[\w-]+$/.test(bid)) return bid;
+          }
+          return null;
+        });
+
+        const badgeText = findFirstMatch(vm.contentImage, (sub) => {
+          if (sub.thumbnailBadgeViewModel && typeof sub.thumbnailBadgeViewModel === 'object') {
+            const txt = (sub.thumbnailBadgeViewModel as { text?: unknown }).text;
+            if (typeof txt === 'string' && /\d/.test(txt)) return txt;
+          }
+          return null;
+        });
+
+        addPlaylist(navId || contentId, title, badgeText);
+      }
+      return;
+    }
+
+    for (const val of Object.values(rec)) {
+      if (val && typeof val === 'object') walk(val);
+    }
+  }
+
+  walk(data);
+  return results;
+}
+
+/**
+ * Fetch public playlists for a channel (`https://www.youtube.com/channel/<UC...>/playlists`).
+ */
+export async function fetchChannelPlaylists(
+  ytChannelId: string,
+  options: { maxPlaylists?: number; fetchFn?: typeof fetch } = {},
+): Promise<YoutubeChannelPlaylist[]> {
+  const cleanId = ytChannelId.trim();
+  if (!/^UC[\w-]{20,}$/.test(cleanId)) return [];
+  const maxPlaylists = Math.max(1, Math.min(options.maxPlaylists ?? 10, 25));
+  const fetchFn = options.fetchFn ?? fetch;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetchFn(`https://www.youtube.com/channel/${encodeURIComponent(cleanId)}/playlists`, {
+      signal: controller.signal,
+      headers: YT_HEADERS,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return [];
+    const html = await res.text();
+    return parseChannelPlaylistsHtml(html, maxPlaylists);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Preview recent video titles from an Atom RSS feed URL without mutating SQLite.
+ */
+export async function fetchRecentRssTitles(
+  rssUrl: string,
+  limit = 15,
+  fetchFn: typeof fetch = fetch,
+): Promise<{
+  feedTitle: string | null;
+  items: Array<{ ytVideoId: string; title: string; publishedAt: string }>;
+}> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const res = await fetchFn(rssUrl, {
+      signal: controller.signal,
+      headers: YT_HEADERS,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return { feedTitle: null, items: [] };
+    const xml = await res.text();
+    const parsed = parseYoutubeRssXml(xml);
+    return {
+      feedTitle: parsed.channelTitle,
+      items: parsed.entries.slice(0, Math.max(1, limit)).map((e) => ({
+        ytVideoId: e.ytVideoId,
+        title: e.title,
+        publishedAt: e.publishedAt,
+      })),
+    };
+  } catch {
+    return { feedTitle: null, items: [] };
+  }
 }
 
 async function fetchChannelTitleFromRss(
@@ -517,13 +961,20 @@ export async function fetchVideoDurationSec(
 }
 
 /**
- * Upsert imported YouTube sources into SQLite.
+ * Upsert imported YouTube sources (channels or playlists) into SQLite.
  */
 export function upsertSources(db: DB, sources: ParsedChannelInput[]): { added: number; total: number } {
   const stmt = db.prepare(
-    `INSERT INTO youtube_sources (yt_channel_id, name, rss_url)
-     VALUES (?, ?, ?)
-     ON CONFLICT(yt_channel_id) DO UPDATE SET name = excluded.name, rss_url = excluded.rss_url`,
+    `INSERT INTO youtube_sources (yt_channel_id, name, rss_url, source_type, poll_priority)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(yt_channel_id) DO UPDATE SET
+       name = excluded.name,
+       rss_url = excluded.rss_url,
+       source_type = excluded.source_type,
+       poll_priority = CASE
+         WHEN youtube_sources.poll_priority = 'hourly' OR excluded.poll_priority = 'hourly' THEN 'hourly'
+         ELSE excluded.poll_priority
+       END`,
   );
   let added = 0;
   const tx = db.transaction(() => {
@@ -531,7 +982,10 @@ export function upsertSources(db: DB, sources: ParsedChannelInput[]): { added: n
       const existing = db
         .prepare('SELECT id FROM youtube_sources WHERE yt_channel_id = ?')
         .get(s.ytChannelId);
-      stmt.run(s.ytChannelId, s.name, s.rssUrl);
+      const sourceType: YoutubeSourceType =
+        s.sourceType ?? (parsePlaylistSourceKey(s.ytChannelId) ? 'playlist' : 'channel');
+      const pollPriority: PollPriority = s.pollPriority ?? 'normal';
+      stmt.run(s.ytChannelId, s.name, s.rssUrl, sourceType, pollPriority);
       if (!existing) added++;
     }
   });
@@ -541,6 +995,7 @@ export function upsertSources(db: DB, sources: ParsedChannelInput[]): { added: n
 
 const DORMANT_DAYS = 180;
 const DORMANT_BACKOFF_DAYS = 7;
+const EVERGREEN_POLL_CADENCE_MS = 6 * 3600 * 1000;
 
 /**
  * Reliable YouTube Shorts detector:
@@ -630,11 +1085,12 @@ export async function pollSource(
   fetchFn: typeof fetch = fetch,
   now: Date = new Date(),
 ): Promise<{ fetched: number; added: number; skippedShorts: number; addedVideoIds: string[] }> {
+  const rssUrl = source.rss_url || buildRssUrl(source.yt_channel_id, source.source_type);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
-  const res = await fetchFn(source.rss_url, {
+  const res = await fetchFn(rssUrl, {
     signal: controller.signal,
-    headers: { 'User-Agent': 'FlowTube/1.0' },
+    headers: YT_HEADERS,
   });
   clearTimeout(timer);
   if (!res.ok) {
@@ -643,7 +1099,12 @@ export async function pollSource(
 
   const xml = await res.text();
   const { channelTitle, entries } = parseYoutubeRssXml(xml);
-  if (channelTitle && channelTitle !== source.name && source.name === source.yt_channel_id) {
+  const plId = parsePlaylistSourceKey(source.yt_channel_id);
+  if (
+    channelTitle &&
+    channelTitle !== source.name &&
+    (source.name === source.yt_channel_id || (plId && source.name === plId))
+  ) {
     db.prepare('UPDATE youtube_sources SET name = ? WHERE id = ?').run(channelTitle, source.id);
   }
 
@@ -699,19 +1160,22 @@ export async function pollSource(
 }
 
 /**
- * Poll all enabled YouTube sources sequentially (backing off dormant >180d feeds to weekly),
- * then batch-rewrite titles for newly ingested videos on channels with rewrite_titles = 1.
+ * Poll all enabled YouTube sources sequentially (backing off dormant >180d feeds to weekly,
+ * and optionally throttling evergreen-only sources to 6h while polling news_desk/hourly sources every tick),
+ * then batch-rewrite titles and evaluate Show Bible topic filters for newly ingested videos.
  */
 export async function pollAllSources(
   db: DB,
   fetchFn: typeof fetch = fetch,
-  options: { force?: boolean; now?: Date } = {},
+  options: { force?: boolean; respectTempoCadence?: boolean; now?: Date } = {},
 ): Promise<{
   polled: number;
   added: number;
   skippedShorts: number;
   skippedDormant: number;
+  skippedEvergreen: number;
   titlesRewritten: number;
+  filtersEvaluated: number;
   errors: string[];
 }> {
   const now = options.now ?? new Date();
@@ -719,10 +1183,24 @@ export async function pollAllSources(
     .prepare('SELECT * FROM youtube_sources WHERE enabled = 1')
     .all() as YoutubeSourceRow[];
 
+  const newsDeskSourceIds = new Set<number>();
+  if (options.respectTempoCadence && !options.force) {
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT csm.youtube_source_id
+         FROM channel_source_map csm
+         INNER JOIN tv_channels c ON c.id = csm.tv_channel_id
+         WHERE c.enabled = 1 AND c.channel_tempo = 'news_desk'`,
+      )
+      .all() as Array<{ youtube_source_id: number }>;
+    for (const r of rows) newsDeskSourceIds.add(r.youtube_source_id);
+  }
+
   let polled = 0;
   let added = 0;
   let skippedShorts = 0;
   let skippedDormant = 0;
+  let skippedEvergreen = 0;
   const allAddedIds: string[] = [];
   const errors: string[] = [];
 
@@ -734,6 +1212,24 @@ export async function pollAllSources(
       ).getTime();
       if (Number.isFinite(lastPollMs) && now.getTime() - lastPollMs < DORMANT_BACKOFF_DAYS * 86400 * 1000) {
         skippedDormant++;
+        continue;
+      }
+    }
+
+    // During scheduled hourly ticks, only poll news_desk / hourly-priority sources every tick;
+    // evergreen-only sources poll at most once per 6 hours.
+    if (
+      options.respectTempoCadence &&
+      !options.force &&
+      !newsDeskSourceIds.has(source.id) &&
+      source.poll_priority !== 'hourly' &&
+      source.last_polled_at
+    ) {
+      const lastPollMs = new Date(
+        source.last_polled_at.endsWith('Z') ? source.last_polled_at : `${source.last_polled_at}Z`,
+      ).getTime();
+      if (Number.isFinite(lastPollMs) && now.getTime() - lastPollMs < EVERGREEN_POLL_CADENCE_MS) {
+        skippedEvergreen++;
         continue;
       }
     }
@@ -750,13 +1246,27 @@ export async function pollAllSources(
   }
 
   let titlesRewritten = 0;
+  let filtersEvaluated = 0;
   if (allAddedIds.length > 0) {
     const rw = await rewritePendingTitles(db, { videoIds: allAddedIds, fetchFn });
     titlesRewritten = rw.rewritten;
     errors.push(...rw.errors);
+
+    const tf = await evaluatePendingChannelFilters(db, { videoIds: allAddedIds, fetchFn });
+    filtersEvaluated = tf.allowed + tf.rejected;
+    errors.push(...tf.errors);
   }
 
-  return { polled, added, skippedShorts, skippedDormant, titlesRewritten, errors };
+  return {
+    polled,
+    added,
+    skippedShorts,
+    skippedDormant,
+    skippedEvergreen,
+    titlesRewritten,
+    filtersEvaluated,
+    errors,
+  };
 }
 
 export interface PruneShortsResult {

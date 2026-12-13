@@ -703,6 +703,38 @@ export function buildFfmpegArgs(params: {
 
 export const SURF_FLIP_THRESHOLD_SEC = 15;
 
+export interface TuneEventContext {
+  ytVideoId?: string | null;
+  youtubeSourceId?: number | null;
+}
+
+/**
+ * Look up the active YouTube video ID and source ID for a tune event, preferring
+ * the session's active slot and falling back to the schedule at `at`.
+ */
+export function resolveSlotTuneContext(
+  db: DB,
+  channelId: number,
+  activeSlot: ScheduleSlotRow | null,
+  at: Date = new Date(),
+): TuneEventContext {
+  const slot = activeSlot ?? getCurrentSlot(db, channelId, at);
+  if (!slot || slot.item_type !== 'youtube') {
+    return { ytVideoId: null, youtubeSourceId: null };
+  }
+  try {
+    const row = db
+      .prepare('SELECT youtube_source_id FROM videos WHERE yt_video_id = ?')
+      .get(slot.external_id) as { youtube_source_id: number } | undefined;
+    return {
+      ytVideoId: slot.external_id,
+      youtubeSourceId: row?.youtube_source_id ?? null,
+    };
+  } catch {
+    return { ytVideoId: slot.external_id, youtubeSourceId: null };
+  }
+}
+
 /**
  * Record a viewer's lazy-tune session into `tune_events`.
  * Channel-surf flips under 15s are flagged with `is_surf_flip = 1` so watch-time stats aren't polluted.
@@ -712,14 +744,23 @@ export function recordTuneEvent(
   channelId: number,
   startedAt: Date,
   endedAt: Date = new Date(),
+  context?: TuneEventContext,
 ): { durationSec: number; isSurfFlip: boolean } {
   const durationSec = Math.max(0, Math.round((endedAt.getTime() - startedAt.getTime()) / 1000));
   const isSurfFlip = durationSec < SURF_FLIP_THRESHOLD_SEC;
   try {
     db.prepare(
-      `INSERT INTO tune_events (tv_channel_id, started_at, ended_at, duration_sec, is_surf_flip)
-       VALUES (?, ?, ?, ?, ?)`,
-    ).run(channelId, startedAt.toISOString(), endedAt.toISOString(), durationSec, isSurfFlip ? 1 : 0);
+      `INSERT INTO tune_events (tv_channel_id, started_at, ended_at, duration_sec, is_surf_flip, yt_video_id, youtube_source_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      channelId,
+      startedAt.toISOString(),
+      endedAt.toISOString(),
+      durationSec,
+      isSurfFlip ? 1 : 0,
+      context?.ytVideoId ?? null,
+      context?.youtubeSourceId ?? null,
+    );
   } catch {
     // Never break playback teardown if DB is closing
   }
@@ -752,6 +793,7 @@ class ChannelStreamSession {
   private lastSegmentWasBumper = false;
   private lastSegmentWasProgram = false;
   private prefetchedSlot: PrefetchedSlot | null = null;
+  private currentSlot: ScheduleSlotRow | null = null;
   private tsNormalizer = new TsContinuityNormalizer();
   private consecutiveFailures = 0;
   private lastFailedSlotId: number | null = null;
@@ -799,7 +841,15 @@ class ChannelStreamSession {
       const joinedAt = this.viewers.get(res);
       if (!joinedAt) return;
       this.viewers.delete(res);
-      const { durationSec, isSurfFlip } = recordTuneEvent(this.db, this.channelId, joinedAt, new Date());
+      const endedAt = new Date();
+      const tuneContext = resolveSlotTuneContext(this.db, this.channelId, this.currentSlot, endedAt);
+      const { durationSec, isSurfFlip } = recordTuneEvent(
+        this.db,
+        this.channelId,
+        joinedAt,
+        endedAt,
+        tuneContext,
+      );
       this.logger.info(
         `Channel ${this.channelId}: viewer disconnected after ${durationSec}s${isSurfFlip ? ' (surf flip)' : ''} (active=${this.viewers.size})`,
       );
@@ -1000,6 +1050,7 @@ class ChannelStreamSession {
     try {
       const now = new Date();
       const slot = getCurrentSlot(this.db, this.channelId, now);
+      this.currentSlot = slot;
       const { channelName } = this.getChannelMeta();
       const quality = this.getStreamQuality();
 
@@ -1151,10 +1202,11 @@ class ChannelStreamSession {
       this.ffmpeg = null;
     }
     const endedAt = new Date();
+    const tuneContext = resolveSlotTuneContext(this.db, this.channelId, this.currentSlot, endedAt);
     const active = [...this.viewers.entries()];
     this.viewers.clear();
     for (const [viewer, joinedAt] of active) {
-      recordTuneEvent(this.db, this.channelId, joinedAt, endedAt);
+      recordTuneEvent(this.db, this.channelId, joinedAt, endedAt, tuneContext);
       if (!viewer.writableEnded) {
         try {
           viewer.end();

@@ -414,7 +414,19 @@ export function SourcesView() {
               sources.map((s) => (
                 <tr key={s.id} className={s.enabled ? '' : 'opacity-50'}>
                   <td className="px-4 py-3">
-                    <div className="font-medium text-slate-100">{s.name}</div>
+                    <div className="flex items-center gap-2 font-medium text-slate-100">
+                      <span>{s.name}</span>
+                      {s.source_type === 'playlist' && (
+                        <span className="rounded-full bg-violet-950/80 px-2 py-0.5 text-[10px] font-semibold text-violet-300 ring-1 ring-violet-700/60">
+                          Playlist
+                        </span>
+                      )}
+                      {s.poll_priority === 'hourly' && (
+                        <span className="rounded-full bg-cyan-950/80 px-2 py-0.5 text-[10px] font-semibold text-cyan-300 ring-1 ring-cyan-700/60">
+                          Hourly
+                        </span>
+                      )}
+                    </div>
                     <div className="font-mono text-xs text-slate-500">{s.yt_channel_id}</div>
                   </td>
                   <td className="px-4 py-3 text-xs text-slate-300">

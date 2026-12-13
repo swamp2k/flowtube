@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, Save, Clock, Film, Sparkles, Upload, RotateCcw } from 'lucide-react';
+import { Plus, Trash2, Save, Clock, Film, Sparkles, Upload, RotateCcw, Filter } from 'lucide-react';
 import { api } from '../api';
 import { DirectorPanel } from './DirectorPanel';
-import type { ChannelMode, PostPrimeSource, TvChannel, YoutubeSource } from '../types';
+import type { ChannelMode, ChannelTempo, PostPrimeSource, TvChannel, YoutubeSource } from '../types';
 
 export function ChannelsView() {
   const [channels, setChannels] = useState<TvChannel[]>([]);
@@ -202,7 +202,14 @@ export function ChannelsView() {
                     {ch.channel_number}
                   </span>
                   <div className="truncate">
-                    <div className="truncate font-medium">{ch.name}</div>
+                    <div className="flex items-center gap-1.5 truncate font-medium">
+                      <span className="truncate">{ch.name}</span>
+                      {ch.channel_tempo === 'news_desk' && (
+                        <span className="shrink-0 rounded bg-cyan-950/80 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-cyan-300 ring-1 ring-cyan-700/60">
+                          News Desk
+                        </span>
+                      )}
+                    </div>
                     <div className="text-xs text-slate-400">
                       {ch.channel_mode === 'plex_247'
                         ? '24/7 Plex Channel'
@@ -329,6 +336,26 @@ function ChannelEditor(props: {
   const [repeatCooldownHours, setRepeatCooldownHours] = useState(String(channel.repeat_cooldown_hours ?? 24));
   const [broadcastStart, setBroadcastStart] = useState(channel.broadcast_start_hour ?? '');
   const [broadcastEnd, setBroadcastEnd] = useState(channel.broadcast_end_hour ?? '');
+  const [showBible, setShowBible] = useState(channel.show_bible ?? '');
+  const [channelTempo, setChannelTempo] = useState<ChannelTempo>(
+    channel.channel_tempo === 'news_desk' ? 'news_desk' : 'evergreen',
+  );
+  const [maxVideoAgeHours, setMaxVideoAgeHours] = useState(
+    channel.max_video_age_hours !== null && channel.max_video_age_hours !== undefined
+      ? String(channel.max_video_age_hours)
+      : '',
+  );
+  const [expiresAtLocal, setExpiresAtLocal] = useState(() => {
+    if (!channel.expires_at) return '';
+    const d = new Date(channel.expires_at);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  });
+  const [scoutTopic, setScoutTopic] = useState(channel.scout_topic ?? '');
+  const [overnightScout, setOvernightScout] = useState(Boolean(channel.overnight_scout_enabled));
+  const [filterBusy, setFilterBusy] = useState(false);
+  const [filterNote, setFilterNote] = useState<string | null>(null);
   const [sourceIds, setSourceIds] = useState<number[]>(channel.sourceIds);
   const [postPrimeSource, setPostPrimeSource] = useState<PostPrimeSource>(channel.post_prime_source);
   const [postPrimeStart, setPostPrimeStart] = useState(channel.post_prime_start || '22:30');
@@ -378,7 +405,7 @@ function ChannelEditor(props: {
 
   const previewLogoSrc = logoUrl.trim() || `/art/channel/${channel.id}.png`;
 
-  const save = () => {
+  const buildPatch = () => {
     const post_prime_config =
       postPrimeSource === 'library_genre' || postPrimeSource === 'plex_library_genre'
         ? { library_id: libraryId, genre }
@@ -393,7 +420,8 @@ function ChannelEditor(props: {
         : channelMode === 'youtube_live'
           ? { live_url: liveUrl.trim(), label: liveLabel.trim(), description: liveDesc.trim() }
           : {};
-    void onSave({
+    const parsedMaxAge = Number(maxVideoAgeHours);
+    return {
       name,
       channel_number: Number(channelNumber),
       logo_url: logoUrl || null,
@@ -405,12 +433,52 @@ function ChannelEditor(props: {
       repeat_cooldown_hours: Math.max(0, Number(repeatCooldownHours || 0)),
       broadcast_start_hour: broadcastStart.trim() || null,
       broadcast_end_hour: broadcastEnd.trim() || null,
+      show_bible: showBible.trim() || null,
+      channel_tempo: channelTempo,
+      max_video_age_hours:
+        maxVideoAgeHours.trim() && Number.isFinite(parsedMaxAge) && parsedMaxAge > 0
+          ? Math.round(parsedMaxAge)
+          : null,
+      expires_at: expiresAtLocal.trim() ? new Date(expiresAtLocal).toISOString() : null,
+      scout_topic: scoutTopic.trim() || null,
+      overnight_scout_enabled: overnightScout,
       sourceIds,
       post_prime_source: postPrimeSource,
       post_prime_start: postPrimeStart,
       post_prime_config,
       allow_movie_overrun: allowOverrun,
-    });
+    };
+  };
+
+  const save = () => {
+    void onSave(buildPatch());
+  };
+
+  const handleRerunFilter = async () => {
+    if (!showBible.trim()) {
+      setFilterNote('Enter a Show Bible rule above before running the filter.');
+      return;
+    }
+    setFilterBusy(true);
+    setFilterNote(null);
+    try {
+      await api.updateChannel(channel.id, buildPatch());
+      const res = await api.evaluateChannelFilter(channel.id, true);
+      setFilterNote(
+        `Evaluated ${res.candidates} video(s): ${res.allowed} allowed, ${res.rejected} cut (${res.slotsCreated} EPG slots refreshed).`,
+      );
+    } catch (err) {
+      let msg = err instanceof Error ? err.message : 'Show Bible evaluation failed';
+      try {
+        const parsed = JSON.parse(msg) as { error?: string };
+        if (parsed.error) msg = parsed.error;
+      } catch {
+        // plain string
+      }
+      setFilterNote(msg);
+    } finally {
+      setFilterBusy(false);
+    }
   };
 
   return (
@@ -709,6 +777,99 @@ function ChannelEditor(props: {
         </div>
       </div>
 
+      {/* Show Bible, Tempo & Event Lifecycle (YouTube VOD mode only) */}
+      {channelMode === 'youtube' && (
+        <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-300">
+              <Filter className="h-4 w-4 text-emerald-400" />
+              Show Bible & Channel Tempo
+            </div>
+            <button
+              type="button"
+              disabled={filterBusy || !showBible.trim()}
+              onClick={() => void handleRerunFilter()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-700/70 bg-emerald-950/50 px-3 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-900/50 disabled:opacity-50"
+            >
+              <Filter className={`h-3.5 w-3.5 ${filterBusy ? 'animate-spin' : ''}`} />
+              {filterBusy ? 'Filtering…' : 'Re-run Show Bible Filter'}
+            </button>
+          </div>
+
+          <div>
+            <label className="block text-xs text-slate-400">
+              Show Bible (per-channel editorial Airs / Cuts rule; never affects other channels sharing a source)
+            </label>
+            <textarea
+              rows={2}
+              value={showBible}
+              onChange={(e) => setShowBible(e.target.value)}
+              placeholder='e.g. "Airs: on-the-road motorcycle travel, border crossings, campfires. Cuts: gear reviews, bike builds, unboxing, Q&A."'
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100 placeholder-slate-500"
+            />
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div>
+              <label className="block text-xs text-slate-400">Channel Tempo</label>
+              <select
+                value={channelTempo}
+                onChange={(e) => setChannelTempo(e.target.value as ChannelTempo)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+              >
+                <option value="evergreen">Evergreen (6h poll, balanced)</option>
+                <option value="news_desk">News Desk (1h poll, newest first)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">Max Video Age (hours)</label>
+              <input
+                type="number"
+                min={1}
+                value={maxVideoAgeHours}
+                onChange={(e) => setMaxVideoAgeHours(e.target.value)}
+                placeholder="No limit"
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">Event Expires At</label>
+              <input
+                type="datetime-local"
+                value={expiresAtLocal}
+                onChange={(e) => setExpiresAtLocal(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">Scout Topic (for overnight check)</label>
+              <input
+                type="text"
+                value={scoutTopic}
+                onChange={(e) => setScoutTopic(e.target.value)}
+                placeholder={name}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500"
+              />
+            </div>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={overnightScout}
+              onChange={(e) => setOvernightScout(e.target.checked)}
+            />
+            Enable gentle overnight re-scouting (stages at most 1 pending draft/night with new candidate creators)
+          </label>
+
+          {filterNote && (
+            <div className="rounded-lg border border-sky-800/60 bg-sky-950/30 px-3 py-1.5 text-xs text-sky-200">
+              {filterNote}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Assigned Subscriptions (YouTube VOD mode only) */}
       {channelMode === 'youtube' && (
       <div className="space-y-2">
@@ -730,6 +891,11 @@ function ChannelEditor(props: {
                   onChange={() => toggleSource(s.id)}
                 />
                 <span className="truncate">{s.name}</span>
+                {s.source_type === 'playlist' && (
+                  <span className="ml-auto shrink-0 rounded bg-violet-950/80 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-violet-300">
+                    Playlist
+                  </span>
+                )}
               </label>
             ))}
           </div>

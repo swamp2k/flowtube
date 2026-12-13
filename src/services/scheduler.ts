@@ -1,4 +1,4 @@
-import type { DB, DaypartRow, ScheduleSlotRow, TvChannelRow, VideoRow } from '../db/index.js';
+import type { DB, ChannelTempo, DaypartRow, ScheduleSlotRow, TvChannelRow, VideoRow } from '../db/index.js';
 import { getSettings, type AppSettings } from './settings.js';
 import {
   fetchJellyfinMoviesByLibraryGenre,
@@ -43,6 +43,17 @@ export interface ChannelModeConfig {
   video_id?: string;
   label?: string;
   description?: string;
+}
+
+function parseTimestampMs(raw: string | null | undefined): number | null {
+  if (!raw || !raw.trim()) return null;
+  const trimmed = raw.trim();
+  const normalized =
+    trimmed.includes('T') || /[Z+-]\d{2}:?\d{2}$/.test(trimmed)
+      ? trimmed
+      : `${trimmed.replace(' ', 'T')}Z`;
+  const ms = new Date(normalized).getTime();
+  return Number.isFinite(ms) ? ms : null;
 }
 
 function parsePostPrimeConfig(raw: string): PostPrimeConfig {
@@ -122,7 +133,7 @@ export async function rebuildChannelSchedule(
           .all(channel.id) as DaypartRow[])
       : [];
 
-  const allVideos =
+  const allVideosRaw =
     channelMode === 'youtube'
       ? (db
           .prepare(
@@ -130,13 +141,35 @@ export async function rebuildChannelSchedule(
              FROM videos v
              INNER JOIN channel_source_map csm ON csm.youtube_source_id = v.youtube_source_id
              INNER JOIN youtube_sources ys ON ys.id = v.youtube_source_id
+             LEFT JOIN channel_video_filters cvf
+               ON cvf.tv_channel_id = csm.tv_channel_id
+              AND cvf.yt_video_id = v.yt_video_id
              WHERE csm.tv_channel_id = ?
                AND ys.enabled = 1
                AND v.bouncer_status != 'blocked'
+               AND COALESCE(cvf.decision, 'allow') != 'reject'
              ORDER BY v.last_aired_at ASC NULLS FIRST, v.published_at DESC`,
           )
           .all(channel.id) as VideoRow[])
       : [];
+
+  const maxAgeHours =
+    channel.max_video_age_hours !== null &&
+    channel.max_video_age_hours !== undefined &&
+    Number(channel.max_video_age_hours) > 0
+      ? Number(channel.max_video_age_hours)
+      : null;
+  const minPublishedMs = maxAgeHours !== null ? now.getTime() - maxAgeHours * 3600 * 1000 : null;
+  const allVideos =
+    minPublishedMs !== null
+      ? allVideosRaw.filter((v) => {
+          const pubMs = parseTimestampMs(v.published_at);
+          return pubMs !== null && pubMs >= minPublishedMs;
+        })
+      : allVideosRaw;
+
+  const expiresAtMs = parseTimestampMs(channel.expires_at);
+  const channelTempo: ChannelTempo = channel.channel_tempo === 'news_desk' ? 'news_desk' : 'evergreen';
 
   // Pre-fetch Jellyfin or Plex media pool (either 24/7 mode or post-prime-time)
   let moviePool: JellyfinMovieItem[] = [];
@@ -240,6 +273,26 @@ export async function rebuildChannelSchedule(
 
   while (cursor.getTime() < horizonEnd.getTime() && safetyCounter < MAX_SLOTS) {
     safetyCounter++;
+
+    // 0. Expired temporary/event channel -> Off-Air maintenance slate
+    if (expiresAtMs !== null && cursor.getTime() >= expiresAtMs) {
+      const durationSec = Math.max(60, Math.round((horizonEnd.getTime() - cursor.getTime()) / 1000));
+      newSlots.push({
+        tv_channel_id: channel.id,
+        item_type: 'maintenance',
+        external_id: 'off_air',
+        title: `${channel.name} — Special Broadcast Ended`,
+        description: 'Special broadcast ended.',
+        thumbnail_url: channel.logo_url ?? null,
+        start_time: toSqliteIso(cursor),
+        end_time: toSqliteIso(horizonEnd),
+        duration_sec: durationSec,
+      });
+      cursor = horizonEnd;
+      lastExternalId = 'off_air';
+      continue;
+    }
+
     const minOfDay = localMinutesOfDay(cursor);
 
     // 1. Daily Reset / Maintenance Window
@@ -390,6 +443,7 @@ export async function rebuildChannelSchedule(
 
     const picked = pickNextVideo({
       allVideos,
+      channelTempo,
       inGraveyard,
       inPostPrimeYtLongform: inPostPrime && channel.post_prime_source === 'yt_longform',
       activeDaypart,
@@ -506,6 +560,7 @@ function pickNextMovie(
 
 function pickNextVideo(params: {
   allVideos: VideoRow[];
+  channelTempo: ChannelTempo;
   inGraveyard: boolean;
   inPostPrimeYtLongform: boolean;
   activeDaypart: DaypartRow | undefined;
@@ -519,6 +574,7 @@ function pickNextVideo(params: {
 }): VideoRow | null {
   const {
     allVideos,
+    channelTempo,
     inGraveyard,
     inPostPrimeYtLongform,
     activeDaypart,
@@ -599,11 +655,16 @@ function pickNextVideo(params: {
       if (aSameSrc !== bSameSrc) return aSameSrc - bSameSrc;
     }
 
+    if (channelTempo === 'news_desk') {
+      const pubDiff = (parseTimestampMs(b.published_at) ?? 0) - (parseTimestampMs(a.published_at) ?? 0);
+      if (pubDiff !== 0) return pubDiff;
+    }
+
     const aAired = lastScheduledAtMs.get(a.yt_video_id) ?? 0;
     const bAired = lastScheduledAtMs.get(b.yt_video_id) ?? 0;
     if (aAired !== bAired) return aAired - bAired;
 
-    return new Date(b.published_at).getTime() - new Date(a.published_at).getTime();
+    return (parseTimestampMs(b.published_at) ?? 0) - (parseTimestampMs(a.published_at) ?? 0);
   });
 
   return sorted[0] ?? null;
