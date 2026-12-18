@@ -1002,4 +1002,98 @@ describe('Phase 1: Scout a Channel, Show Bible Filtering, Tempo & Tune-In Banner
       db.close();
     }
   });
+
+  it('7. overnight scout supports per-channel scout_recency (including hour) and Director Auto-Pilot auto-apply', async () => {
+    const db = openDatabase(':memory:');
+    try {
+      updateSettings(db, {
+        llm_provider: 'openai',
+        llm_api_key: 'sk-test-autopilot',
+        llm_base_url: 'https://mock-llm.local/v1',
+        llm_model: 'gpt-4o-mini',
+      });
+
+      const chInfo = db
+        .prepare(
+          `INSERT INTO tv_channels
+            (channel_number, name, channel_tempo, show_bible, scout_topic, overnight_scout_enabled, overnight_scout_auto_apply, scout_recency)
+           VALUES (103, 'Breaking Desk', 'news_desk', 'Airs: Live breaking updates. Cuts: Podcasts.', 'breaking news live', 1, 1, 'hour')`,
+        )
+        .run();
+      const chId = Number(chInfo.lastInsertRowid);
+
+      const seenSearchUrls: string[] = [];
+      const res = await runOvernightScoutCheck(db, {
+        now: new Date('2026-12-18T10:00:00Z'),
+        jitterMs: [0, 0],
+        skipPoll: true,
+        fetchFn: (async (url: string) => {
+          if (url.includes('youtube.com/results')) {
+            seenSearchUrls.push(url);
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                makeVideoSearchHtml([
+                  {
+                    videoId: 'brkVid00001',
+                    title: 'Breaking Update From Field',
+                    channelId: 'UCBREAKNEWS1111111111111',
+                    channelName: 'Field Dispatch',
+                  },
+                ]),
+            };
+          }
+          if (url.includes('channel_id=UCBREAKNEWS1111111111111')) {
+            return {
+              ok: true,
+              status: 200,
+              text: async () =>
+                makeRssXml('Field Dispatch', [
+                  { id: 'brkVid00001', title: 'Breaking Update From Field', published: '2026-12-18T09:40:00Z' },
+                ]),
+            };
+          }
+          if (url.includes('/chat/completions')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                choices: [
+                  {
+                    message: {
+                      content: JSON.stringify({
+                        director_memo: 'Auto-pilot added Field Dispatch.',
+                        selected_sources: [
+                          { channel_id: 'UCBREAKNEWS1111111111111', rationale: 'Fresh breaking updates' },
+                        ],
+                      }),
+                    },
+                  },
+                ],
+              }),
+            };
+          }
+          return { ok: false, status: 404 };
+        }) as unknown as typeof fetch,
+      });
+
+      expect(res.checked).toBe(true);
+      expect(res.autoApplied).toBe(true);
+      expect(res.sourcesAdded).toBe(1);
+      expect(seenSearchUrls[0]).toContain('sp=EgQIARAB');
+
+      const draft = db.prepare('SELECT status FROM director_drafts WHERE id = ?').get(res.draftId) as {
+        status: string;
+      };
+      expect(draft.status).toBe('applied');
+
+      const mapped = db
+        .prepare('SELECT COUNT(*) as c FROM channel_source_map WHERE tv_channel_id = ?')
+        .get(chId) as { c: number };
+      expect(mapped.c).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
 });

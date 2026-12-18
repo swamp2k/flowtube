@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Save, ShieldAlert, Clock, Server, Cpu, Sparkles, Bell, ArrowRight, Tv } from 'lucide-react';
 import { api } from '../api';
+import { SETTING_HELP } from '../lib/settingHelp';
+import { HelpTip } from './HelpTip';
 import type {
   AppSettings,
   HwAccelMode,
@@ -139,10 +141,14 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
             onChange={(e) => setSettings({ ...settings, maintenance_enabled: e.target.checked })}
           />
           Enable daily maintenance window
+          <HelpTip label="Daily Maintenance Window" text={SETTING_HELP.maintenance_enabled} />
         </label>
         <div className="grid max-w-sm grid-cols-2 gap-3">
           <div>
-            <label className="block text-xs text-slate-400">Window Start</label>
+            <label className="block text-xs text-slate-400">
+              Window Start
+              <HelpTip label="Maintenance Window" text={SETTING_HELP.maintenance_window} />
+            </label>
             <input
               type="time"
               value={settings.maintenance_start}
@@ -176,7 +182,10 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
 
         <div>
           <div className="flex items-center justify-between text-xs text-slate-300">
-            <span>Minimum Upvote Ratio</span>
+            <span>
+              Minimum Upvote Ratio
+              <HelpTip label="Minimum Upvote Ratio" text={SETTING_HELP.vote_bouncer_min_ratio} />
+            </span>
             <span className="font-mono font-semibold text-sky-400">
               {Math.round(settings.vote_bouncer_min_ratio * 100)}%
             </span>
@@ -196,7 +205,10 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
 
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
-            <label className="block text-xs text-slate-400">Low-Scoring Video Action</label>
+            <label className="block text-xs text-slate-400">
+              Low-Scoring Video Action
+              <HelpTip label="Low-Scoring Video Action" text={SETTING_HELP.vote_bouncer_action} />
+            </label>
             <select
               value={settings.vote_bouncer_action}
               onChange={(e) =>
@@ -210,7 +222,10 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
             </select>
           </div>
           <div>
-            <label className="block text-xs text-slate-400">Graveyard Shift Starts</label>
+            <label className="block text-xs text-slate-400">
+              Graveyard Shift Starts
+              <HelpTip label="Graveyard Shift Starts" text={SETTING_HELP.graveyard_start_hour} />
+            </label>
             <input
               type="time"
               value={settings.graveyard_start_hour}
@@ -233,7 +248,10 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
         </p>
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
-            <label className="block text-xs text-slate-400">Provider</label>
+            <label className="block text-xs text-slate-400">
+              Provider
+              <HelpTip label="AI Provider" text={SETTING_HELP.llm_provider} />
+            </label>
             <select
               value={settings.llm_provider}
               onChange={(e) => setSettings({ ...settings, llm_provider: e.target.value as LlmProvider })}
@@ -251,6 +269,7 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
               {settings.llm_provider === 'paseo'
                 ? 'Paseo Provider / Model (optional)'
                 : 'Model (optional override)'}
+              <HelpTip label="AI Model" text={SETTING_HELP.llm_model} />
             </label>
             <input
               type="text"
@@ -345,10 +364,14 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
             onChange={(e) => setSettings({ ...settings, director_review_enabled: e.target.checked })}
           />
           Enable scheduled 14-day Director Ratings Memo
+          <HelpTip label="14-Day Director Ratings Memo" text={SETTING_HELP.director_review_enabled} />
         </label>
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
-            <label className="block text-xs text-slate-400">Discord Webhook URL</label>
+            <label className="block text-xs text-slate-400">
+              Discord Webhook URL
+              <HelpTip label="Discord Webhook URL" text={SETTING_HELP.discord_webhook_url} />
+            </label>
             <input
               type="password"
               value={settings.discord_webhook_url}
@@ -358,7 +381,10 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-400">FlowTube Public URL (link in Discord memo)</label>
+            <label className="block text-xs text-slate-400">
+              FlowTube Public URL (link in Discord memo)
+              <HelpTip label="FlowTube Public URL" text={SETTING_HELP.flowtube_public_url} />
+            </label>
             <input
               type="text"
               value={settings.flowtube_public_url}
@@ -422,7 +448,10 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
         </p>
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
-            <label className="block text-xs text-slate-400">Encoder Mode</label>
+            <label className="block text-xs text-slate-400">
+              Encoder Mode
+              <HelpTip label="Encoder Mode" text={SETTING_HELP.hw_accel} />
+            </label>
             <select
               value={settings.hw_accel}
               onChange={(e) => setSettings({ ...settings, hw_accel: e.target.value as HwAccelMode })}
@@ -435,7 +464,10 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
             </select>
           </div>
           <div>
-            <label className="block text-xs text-slate-400">YouTube Stream Quality</label>
+            <label className="block text-xs text-slate-400">
+              YouTube Stream Quality
+              <HelpTip label="YouTube Stream Quality" text={SETTING_HELP.yt_stream_quality} />
+            </label>
             <select
               value={settings.yt_stream_quality}
               onChange={(e) =>
@@ -458,6 +490,7 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
           <Server className="h-4 w-4 text-amber-400" />
           Plex Media Server (Post-Prime-Time Movies & Playlists)
+          <HelpTip label="Plex Media Server" text={SETTING_HELP.plex_server} />
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
@@ -497,6 +530,7 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
           <Tv className="h-4 w-4 text-sky-400" />
           Xtream Codes API (Xbox / IPTV Apps)
+          <HelpTip label="Xtream Codes API" text={SETTING_HELP.xtream_codes} />
         </div>
         <p className="text-xs text-slate-400">
           Use Server URL{' '}
@@ -534,6 +568,7 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
           <Server className="h-4 w-4 text-purple-400" />
           Jellyfin Server (Optional — for Post-Prime-Time Movies)
+          <HelpTip label="Jellyfin Server" text={SETTING_HELP.jellyfin_server} />
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div>

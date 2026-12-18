@@ -73,7 +73,9 @@ CREATE TABLE IF NOT EXISTS tv_channels (
     max_video_age_hours INTEGER,           -- nullable age cap (e.g. 48/72 for news_desk events)
     expires_at DATETIME,                   -- nullable end timestamp for temporary event channels
     scout_topic TEXT,                      -- original user pitch for future overnight re-scouting
-    overnight_scout_enabled INTEGER DEFAULT 0
+    overnight_scout_enabled INTEGER DEFAULT 0,
+    overnight_scout_auto_apply INTEGER DEFAULT 0, -- 1 = auto-apply overnight scout additions without manual approval
+    scout_recency TEXT DEFAULT 'auto'      -- 'auto' | 'hour' | 'today' | 'week' | 'month' | 'any'
 );
 
 -- Many-to-many mapping: assign YouTube subscriptions to one or more TV channels

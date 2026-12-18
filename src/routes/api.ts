@@ -427,6 +427,8 @@ export function registerApiRoutes(
       expires_at?: string | null;
       scout_topic?: string | null;
       overnight_scout_enabled?: boolean;
+      overnight_scout_auto_apply?: boolean;
+      scout_recency?: TvChannelRow['scout_recency'];
       sourceIds?: number[];
     };
   }>('/api/channels', async (req, reply) => {
@@ -447,13 +449,16 @@ export function registerApiRoutes(
       return Number.isNaN(d.getTime()) ? null : d.toISOString();
     })();
     const channelTempo: ChannelTempo = b.channel_tempo === 'news_desk' ? 'news_desk' : 'evergreen';
+    const validRecencies = new Set(['auto', 'hour', 'today', 'week', 'month', 'any']);
+    const scoutRecency =
+      b.scout_recency && validRecencies.has(b.scout_recency) ? b.scout_recency : 'auto';
 
     try {
       const info = db
         .prepare(
           `INSERT INTO tv_channels
-            (channel_number, name, logo_url, channel_mode, channel_mode_config, post_prime_source, post_prime_config, post_prime_start, allow_movie_overrun, enabled, rewrite_titles, loop_pool, repeat_cooldown_hours, broadcast_start_hour, broadcast_end_hour, show_bible, channel_tempo, max_video_age_hours, expires_at, scout_topic, overnight_scout_enabled)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (channel_number, name, logo_url, channel_mode, channel_mode_config, post_prime_source, post_prime_config, post_prime_start, allow_movie_overrun, enabled, rewrite_titles, loop_pool, repeat_cooldown_hours, broadcast_start_hour, broadcast_end_hour, show_bible, channel_tempo, max_video_age_hours, expires_at, scout_topic, overnight_scout_enabled, overnight_scout_auto_apply, scout_recency)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           Number(b.channel_number),
@@ -477,6 +482,8 @@ export function registerApiRoutes(
           expiresAt,
           b.scout_topic?.trim() || null,
           b.overnight_scout_enabled ? 1 : 0,
+          b.overnight_scout_auto_apply ? 1 : 0,
+          scoutRecency,
         );
 
       const channelId = Number(info.lastInsertRowid);
@@ -518,6 +525,8 @@ export function registerApiRoutes(
       expires_at?: string | null;
       scout_topic?: string | null;
       overnight_scout_enabled?: boolean;
+      overnight_scout_auto_apply?: boolean;
+      scout_recency?: TvChannelRow['scout_recency'];
       sourceIds?: number[];
     };
   }>('/api/channels/:id', async (req, reply) => {
@@ -548,6 +557,11 @@ export function registerApiRoutes(
           ? 'news_desk'
           : 'evergreen'
         : existing.channel_tempo || 'evergreen';
+    const validRecencies = new Set(['auto', 'hour', 'today', 'week', 'month', 'any']);
+    const nextScoutRecency =
+      b.scout_recency !== undefined && validRecencies.has(b.scout_recency)
+        ? b.scout_recency
+        : existing.scout_recency || 'auto';
 
     const tx = db.transaction(() => {
       db.prepare(
@@ -557,7 +571,7 @@ export function registerApiRoutes(
              rewrite_titles = ?, loop_pool = ?, repeat_cooldown_hours = ?,
              broadcast_start_hour = ?, broadcast_end_hour = ?,
              show_bible = ?, channel_tempo = ?, max_video_age_hours = ?, expires_at = ?,
-             scout_topic = ?, overnight_scout_enabled = ?
+             scout_topic = ?, overnight_scout_enabled = ?, overnight_scout_auto_apply = ?, scout_recency = ?
          WHERE id = ?`,
       ).run(
         b.channel_number !== undefined ? Number(b.channel_number) : existing.channel_number,
@@ -587,6 +601,12 @@ export function registerApiRoutes(
             ? 1
             : 0
           : existing.overnight_scout_enabled,
+        b.overnight_scout_auto_apply !== undefined
+          ? b.overnight_scout_auto_apply
+            ? 1
+            : 0
+          : existing.overnight_scout_auto_apply ?? 0,
+        nextScoutRecency,
         id,
       );
 

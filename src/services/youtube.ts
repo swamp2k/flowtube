@@ -48,9 +48,10 @@ export interface YoutubeChannelPlaylist {
   videoCount: number | null;
 }
 
-export type YoutubeRecencyFilter = 'today' | 'week' | 'month';
+export type YoutubeRecencyFilter = 'hour' | 'today' | 'week' | 'month' | 'any';
 
 export const YT_SEARCH_SP = {
+  HOUR: 'EgQIARAB',
   TODAY: 'EgQIAhAB',
   WEEK: 'EgQIAxAB',
   MONTH: 'EgQIBBAB',
@@ -622,13 +623,15 @@ export async function searchYoutubeVideos(
   const fetchFn = options.fetchFn ?? fetch;
   const sp =
     options.sp ??
-    (options.recency === 'today'
-      ? YT_SEARCH_SP.TODAY
-      : options.recency === 'week'
-        ? YT_SEARCH_SP.WEEK
-        : options.recency === 'month'
-          ? YT_SEARCH_SP.MONTH
-          : undefined);
+    (options.recency === 'hour'
+      ? YT_SEARCH_SP.HOUR
+      : options.recency === 'today'
+        ? YT_SEARCH_SP.TODAY
+        : options.recency === 'week'
+          ? YT_SEARCH_SP.WEEK
+          : options.recency === 'month'
+            ? YT_SEARCH_SP.MONTH
+            : undefined);
 
   const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}${
     sp ? `&sp=${encodeURIComponent(sp)}` : ''

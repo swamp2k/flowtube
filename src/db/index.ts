@@ -26,6 +26,7 @@ export interface YoutubeSourceRow {
 }
 
 export type ChannelMode = 'youtube' | 'plex_247' | 'jellyfin_247' | 'youtube_live';
+export type ScoutRecency = 'auto' | 'hour' | 'today' | 'week' | 'month' | 'any';
 
 export interface TvChannelRow {
   id: number;
@@ -56,6 +57,8 @@ export interface TvChannelRow {
   expires_at: string | null;
   scout_topic: string | null;
   overnight_scout_enabled: number;
+  overnight_scout_auto_apply: number;
+  scout_recency: ScoutRecency;
 }
 
 export interface DaypartRow {
@@ -161,6 +164,8 @@ function runMigrations(db: DB): void {
   ensureColumn(db, 'tv_channels', 'expires_at', 'DATETIME');
   ensureColumn(db, 'tv_channels', 'scout_topic', 'TEXT');
   ensureColumn(db, 'tv_channels', 'overnight_scout_enabled', 'INTEGER DEFAULT 0');
+  ensureColumn(db, 'tv_channels', 'overnight_scout_auto_apply', 'INTEGER DEFAULT 0');
+  ensureColumn(db, 'tv_channels', 'scout_recency', "TEXT DEFAULT 'auto'");
 
   // videos epg_title (keep `title` as the immutable original YouTube title)
   ensureColumn(db, 'videos', 'epg_title', 'TEXT');

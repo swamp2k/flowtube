@@ -254,3 +254,26 @@
   - Playlist sources use unique key `playlist:<PL...>` in `youtube_sources.yt_channel_id` so the same creator's full channel and targeted playlists can coexist cleanly in `youtube_sources` without schema-breaking composite unique keys.
 - **Next steps:**
   - Rebuild/redeploy Docker container on `tower` when ready.
+
+## 2026-12-18 — Fix Expired EPG Schedule Showing STANDBY After Restart
+- **Agent:** Gemini 4 Neon (Low)
+- **Summary of changes:**
+  - Triggered `POST /api/schedule/rebuild` on `tower` (`channelsScheduled: 37`, `slotsCreated: 4713`) to immediately restore all channels from `STANDBY`.
+  - Updated `src/index.ts` startup check to verify active/future slot coverage (`end_time > now`) across all enabled channels instead of `COUNT(*) === 0` (which ignored expired schedules when historical rows existed).
+  - Decoupled `rebuildAllSchedules()` from `pollAllSources()` inside the periodic `pollTimer` in `src/index.ts` so a failed RSS poll cannot prevent the 24-hour EPG horizon from being topped up.
+- **Gotchas / Decisions:**
+  - Startup rebuild uses `preserveCurrentSlot: true` so channels that still have valid active slots are not disrupted.
+
+## 2026-12-18 — Director Auto-Pilot, Per-Channel Recency, Setting Explainers (`?`) & Admin UI Makeover Proposals
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - **Director Auto-Pilot & Per-Channel Recency (`src/db/schema.sql`, `src/db/index.ts`, `src/services/youtube.ts`, `src/services/director.ts`, `src/routes/api.ts`):**
+    - Added `overnight_scout_auto_apply` (opt-in per-channel auto-apply for overnight scout) and `scout_recency` (`'auto' | 'hour' | 'today' | 'week' | 'month' | 'any'`) to `tv_channels` with idempotent SQLite migrations.
+    - Added `YT_SEARCH_SP.HOUR` (`EgQIARAB`) for breaking/live event scouting down to the last hour, and updated `'auto'` evergreen overnight scout to search `'any'` time instead of restricting to `'month'`.
+    - Updated `runOvernightScoutCheck()` to auto-apply via `applyScoutChannelDraft()` when `overnight_scout_auto_apply = 1` (leaving an `'applied'` audit record in `director_drafts`).
+  - **Inline `?` Help Bubbles & New Channel Controls (`web/src/components/HelpTip.tsx`, `web/src/lib/settingHelp.ts`, `web/src/components/ChannelsView.tsx`, `web/src/components/SettingsView.tsx`):**
+    - Added accessible hover/tap `?` tooltip bubbles (`HelpTip`) with plain-English explainers (referencing interacting settings) across all channel and global settings.
+    - Added **Director Auto-Pilot** checkbox, **Scout Search Recency** selector, and quick age preset chips (`1h` / `6h` / `24h` / `72h` / `7d` / `Any`) on **Max Video Age**.
+  - **Admin UI Makeover — Print TV Guide (`web/src/index.css`, `web/src/App.tsx`, `web/src/components/ChannelsView.tsx`, `web/src/components/HelpTip.tsx`, `design/admin-makeover/`):**
+    - Created 4 side-by-side layout artboards on the Design Canvas (*Master Control Desk*, *Print TV Guide*, *Director's Room*, *Multiview Wall*) and implemented the chosen **Print TV Guide** aesthetic across the Admin UI (warm newsprint `#f5f3ee` canvas, crisp editorial white sheets, `#18181b` ink rules, broadcast cobalt `#1d4ed8` accents, tabular channel directory with search, and collapsible accordion sections in `ChannelsView.tsx`, while keeping `/watch` dark cinema mode untouched).
+  - Added unit test in `tests/scout_channel.test.ts` verifying `scout_recency = 'hour'` (`sp=EgQIARAB`) and `overnight_scout_auto_apply = 1`.

@@ -1,13 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, Save, Clock, Film, Sparkles, Upload, RotateCcw, Filter } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Plus, Trash2, Save, Clock, Film, Sparkles, Upload, RotateCcw, Filter, ChevronDown, ChevronRight } from 'lucide-react';
 import { api } from '../api';
+import { SETTING_HELP } from '../lib/settingHelp';
 import { DirectorPanel } from './DirectorPanel';
-import type { ChannelMode, ChannelTempo, PostPrimeSource, TvChannel, YoutubeSource } from '../types';
+import { HelpTip } from './HelpTip';
+import type {
+  ChannelMode,
+  ChannelTempo,
+  PostPrimeSource,
+  ScoutRecency,
+  TvChannel,
+  YoutubeSource,
+} from '../types';
 
 export function ChannelsView() {
   const [channels, setChannels] = useState<TvChannel[]>([]);
   const [sources, setSources] = useState<YoutubeSource[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [search, setSearch] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
 
   // New channel form
@@ -179,56 +189,108 @@ export function ChannelsView() {
         </button>
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-12">
-        {/* Channel list sidebar */}
-        <div className="space-y-2 lg:col-span-4">
-          {channels.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-800 p-6 text-center text-sm text-slate-400">
-              No channels created yet.
+      <div className="grid gap-6 lg:grid-cols-12 items-start">
+        {/* Print TV Guide Lineup Directory */}
+        <div className="lg:col-span-5">
+          <div className="overflow-hidden rounded-lg border border-zinc-300 bg-white">
+            <div className="flex items-center justify-between gap-2 border-b-2 border-[#18181b] bg-[#faf9f6] px-3.5 py-2.5">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-[#18181b]">
+                Channel Lineup ({channels.length})
+              </span>
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter channels…"
+                className="w-40 rounded border border-zinc-300 bg-white px-2 py-1 text-xs text-zinc-900 placeholder-zinc-400"
+              />
             </div>
-          ) : (
-            channels.map((ch) => (
-              <button
-                key={ch.id}
-                onClick={() => setSelectedId(ch.id)}
-                className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-3 text-left transition ${
-                  selectedId === ch.id
-                    ? 'border-sky-600 bg-sky-950/30 text-slate-100'
-                    : 'border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-700'
-                }`}
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs font-semibold text-sky-400">
-                    {ch.channel_number}
-                  </span>
-                  <div className="truncate">
-                    <div className="flex items-center gap-1.5 truncate font-medium">
-                      <span className="truncate">{ch.name}</span>
-                      {ch.channel_tempo === 'news_desk' && (
-                        <span className="shrink-0 rounded bg-cyan-950/80 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-cyan-300 ring-1 ring-cyan-700/60">
-                          News Desk
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-slate-400">
-                      {ch.channel_mode === 'plex_247'
-                        ? '24/7 Plex Channel'
-                        : ch.channel_mode === 'jellyfin_247'
-                          ? '24/7 Jellyfin Channel'
-                          : ch.channel_mode === 'youtube_live'
-                            ? '24/7 Live Stream'
-                            : `${ch.sourceIds.length} source(s) · ${ch.dayparts.length} daypart(s)`}
-                    </div>
-                  </div>
-                </div>
-                {!ch.enabled && <span className="text-xs text-slate-500">Disabled</span>}
-              </button>
-            ))
-          )}
+
+            {channels.length === 0 ? (
+              <div className="p-6 text-center text-sm text-zinc-500">
+                No channels created yet.
+              </div>
+            ) : (
+              <div className="max-h-[72vh] overflow-y-auto divide-y divide-zinc-200">
+                {channels
+                  .filter((ch) => {
+                    const q = search.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      ch.name.toLowerCase().includes(q) ||
+                      String(ch.channel_number).includes(q)
+                    );
+                  })
+                  .map((ch) => {
+                    const isSelected = selectedId === ch.id;
+                    return (
+                      <button
+                        key={ch.id}
+                        onClick={() => setSelectedId(ch.id)}
+                        className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition ${
+                          isSelected
+                            ? 'bg-blue-50/90'
+                            : 'bg-white hover:bg-zinc-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span
+                            className={`inline-block w-10 shrink-0 rounded py-0.5 text-center font-mono text-xs font-extrabold tabular-nums text-white ${
+                              isSelected ? 'bg-[#1d4ed8]' : 'bg-[#18181b]'
+                            }`}
+                          >
+                            {ch.channel_number}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 truncate text-sm font-bold text-[#18181b]">
+                              <span className="truncate">{ch.name}</span>
+                              {!ch.enabled && (
+                                <span className="shrink-0 rounded bg-zinc-200 px-1.5 py-0.5 text-[10px] font-semibold text-zinc-600">
+                                  Off
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-zinc-500">
+                              {ch.channel_mode === 'plex_247'
+                                ? '24/7 Plex'
+                                : ch.channel_mode === 'jellyfin_247'
+                                  ? '24/7 Jellyfin'
+                                  : ch.channel_mode === 'youtube_live'
+                                    ? '24/7 Live'
+                                    : `${ch.sourceIds.length} source${ch.sourceIds.length === 1 ? '' : 's'}`}
+                              {ch.max_video_age_hours ? ` · Max ${ch.max_video_age_hours}h` : ''}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {ch.channel_tempo === 'news_desk' && (
+                            <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-800">
+                              News Desk
+                            </span>
+                          )}
+                          {ch.overnight_scout_enabled === 1 && (
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                ch.overnight_scout_auto_apply
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-zinc-100 text-zinc-700'
+                              }`}
+                            >
+                              {ch.overnight_scout_auto_apply ? 'Auto-Pilot' : 'Scout'}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Selected channel editor */}
-        <div className="lg:col-span-8">
+        {/* Selected channel editorial sheet */}
+        <div className="lg:col-span-7">
           {selected ? (
             <ChannelEditor
               key={selected.id}
@@ -354,6 +416,12 @@ function ChannelEditor(props: {
   });
   const [scoutTopic, setScoutTopic] = useState(channel.scout_topic ?? '');
   const [overnightScout, setOvernightScout] = useState(Boolean(channel.overnight_scout_enabled));
+  const [overnightAutoApply, setOvernightAutoApply] = useState(
+    Boolean(channel.overnight_scout_auto_apply),
+  );
+  const [scoutRecency, setScoutRecency] = useState<ScoutRecency>(
+    channel.scout_recency ?? 'auto',
+  );
   const [filterBusy, setFilterBusy] = useState(false);
   const [filterNote, setFilterNote] = useState<string | null>(null);
   const [sourceIds, setSourceIds] = useState<number[]>(channel.sourceIds);
@@ -442,6 +510,8 @@ function ChannelEditor(props: {
       expires_at: expiresAtLocal.trim() ? new Date(expiresAtLocal).toISOString() : null,
       scout_topic: scoutTopic.trim() || null,
       overnight_scout_enabled: overnightScout,
+      overnight_scout_auto_apply: overnightScout ? overnightAutoApply : false,
+      scout_recency: scoutRecency,
       sourceIds,
       post_prime_source: postPrimeSource,
       post_prime_start: postPrimeStart,
@@ -482,38 +552,38 @@ function ChannelEditor(props: {
   };
 
   return (
-    <div className="space-y-5 rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-      {/* Basics */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-4">
-        <div className="flex flex-wrap items-center gap-3">
+    <div className="overflow-hidden rounded-lg border-2 border-[#18181b] bg-white shadow-sm">
+      {/* Editorial Sheet Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-[#faf9f6] px-5 py-4">
+        <div className="flex flex-wrap items-center gap-2.5">
           <input
             type="number"
             value={channelNumber}
             onChange={(e) => setChannelNumber(e.target.value)}
-            className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-sm text-sky-400"
+            className="w-20 rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 font-mono text-sm font-extrabold tabular-nums text-[#1d4ed8]"
           />
           <input
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm font-medium text-slate-100"
+            className="rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-bold text-[#18181b]"
           />
-          <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-700">
             <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-            Enabled
+            On Air
           </label>
         </div>
         <div className="flex items-center gap-2">
           <button
             onClick={save}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-1.5 text-sm font-medium text-white hover:bg-sky-500"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#1d4ed8] px-4 py-1.5 text-xs font-bold text-white transition hover:bg-[#1e40af]"
           >
-            <Save className="h-4 w-4" />
-            Save
+            <Save className="h-3.5 w-3.5" />
+            Save changes
           </button>
           <button
             onClick={() => void onDelete()}
-            className="rounded-lg border border-rose-900/70 px-2.5 py-1.5 text-rose-400 hover:bg-rose-950/60"
+            className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1.5 text-red-700 hover:bg-red-100"
             title="Delete channel"
           >
             <Trash2 className="h-4 w-4" />
@@ -521,6 +591,22 @@ function ChannelEditor(props: {
         </div>
       </div>
 
+      <div className="divide-y divide-zinc-200">
+      {/* Show Bible, Freshness & Director (YouTube VOD mode — open by default) */}
+      <SheetSection
+        title="Channel Logo & Programming Mode"
+        summary={
+          channelMode === 'youtube'
+            ? 'YouTube VOD Rotation'
+            : channelMode === 'plex_247'
+              ? '24/7 Plex'
+              : channelMode === 'jellyfin_247'
+                ? '24/7 Jellyfin'
+                : '24/7 YouTube Live'
+        }
+        defaultOpen={channelMode !== 'youtube'}
+      >
+      <div className="space-y-4">
       <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/50 p-3.5">
         <label className="block text-xs font-medium text-slate-300">Channel Logo</label>
         <div className="flex flex-wrap items-center gap-3">
@@ -578,6 +664,7 @@ function ChannelEditor(props: {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-medium uppercase tracking-wide text-slate-300">
             Channel Programming Mode
+            <HelpTip label="Channel Programming Mode" text={SETTING_HELP.channel_mode} />
           </div>
           <select
             value={channelMode}
@@ -718,9 +805,16 @@ function ChannelEditor(props: {
           </div>
         )}
       </div>
+      </div>
+      </SheetSection>
 
       {/* Curation & Broadcast Rules */}
-      <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
+      <SheetSection
+        title="EPG Titles & Broadcast Rules"
+        summary={`Cooldown ${repeatCooldownHours || 0}h · ${loopPool ? 'Loop ON' : 'No Loop'}${broadcastStart && broadcastEnd ? ` · ${broadcastStart}–${broadcastEnd}` : ' · 24/7'}`}
+        defaultOpen={false}
+      >
+      <div className="space-y-3">
         <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-300">
           <Sparkles className="h-4 w-4 text-sky-400" />
           EPG Titles & Broadcast Rules
@@ -733,7 +827,8 @@ function ChannelEditor(props: {
               onChange={(e) => setRewriteTitles(e.target.checked)}
             />
             <span>
-              <strong>AI Clickbait Title Rewriter</strong> — rewrite sensational titles into calm TV-guide titles during ingest (preserves original titles)
+              <strong>AI Clickbait Title Rewriter</strong> — rewrite sensational titles into calm TV-guide titles during ingest
+              <HelpTip label="AI Clickbait Title Rewriter" text={SETTING_HELP.rewrite_titles} />
             </span>
           </label>
           <label className="inline-flex items-center gap-2 text-xs text-slate-300">
@@ -742,12 +837,18 @@ function ChannelEditor(props: {
               checked={loopPool}
               onChange={(e) => setLoopPool(e.target.checked)}
             />
-            Allow looping backlog when repeat cooldown is exhausted (recommended for smaller channels like Comedy)
+            <span>
+              Allow looping backlog when repeat cooldown is exhausted
+              <HelpTip label="Loop Pool" text={SETTING_HELP.loop_pool} />
+            </span>
           </label>
         </div>
         <div className="grid gap-3 sm:grid-cols-3 pt-1">
           <div>
-            <label className="block text-xs text-slate-400">Repeat Cooldown (hours)</label>
+            <label className="block text-xs text-slate-400">
+              Repeat Cooldown (hours)
+              <HelpTip label="Repeat Cooldown" text={SETTING_HELP.repeat_cooldown_hours} />
+            </label>
             <input
               type="number"
               min={0}
@@ -757,7 +858,10 @@ function ChannelEditor(props: {
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-400">Broadcast Start (optional)</label>
+            <label className="block text-xs text-slate-400">
+              Broadcast Start (optional)
+              <HelpTip label="Broadcast Window" text={SETTING_HELP.broadcast_window} />
+            </label>
             <input
               type="time"
               value={broadcastStart}
@@ -766,7 +870,10 @@ function ChannelEditor(props: {
             />
           </div>
           <div>
-            <label className="block text-xs text-slate-400">Broadcast End (optional)</label>
+            <label className="block text-xs text-slate-400">
+              Broadcast End (optional)
+              <HelpTip label="Broadcast Window" text={SETTING_HELP.broadcast_window} />
+            </label>
             <input
               type="time"
               value={broadcastEnd}
@@ -776,10 +883,16 @@ function ChannelEditor(props: {
           </div>
         </div>
       </div>
+      </SheetSection>
 
       {/* Show Bible, Tempo & Event Lifecycle (YouTube VOD mode only) */}
       {channelMode === 'youtube' && (
-        <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
+        <SheetSection
+          title="Show Bible, Freshness & Director Scout"
+          summary={`${channelTempo === 'news_desk' ? 'News Desk' : 'Evergreen'}${maxVideoAgeHours ? ` · Max ${maxVideoAgeHours}h` : ''}${overnightScout ? (overnightAutoApply ? ' · Auto-Pilot' : ' · Scout ON') : ''}`}
+          defaultOpen={true}
+        >
+        <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-300">
               <Filter className="h-4 w-4 text-emerald-400" />
@@ -798,7 +911,8 @@ function ChannelEditor(props: {
 
           <div>
             <label className="block text-xs text-slate-400">
-              Show Bible (per-channel editorial Airs / Cuts rule; never affects other channels sharing a source)
+              Show Bible
+              <HelpTip label="Show Bible" text={SETTING_HELP.show_bible} />
             </label>
             <textarea
               rows={2}
@@ -809,9 +923,12 @@ function ChannelEditor(props: {
             />
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <div>
-              <label className="block text-xs text-slate-400">Channel Tempo</label>
+              <label className="block text-xs text-slate-400">
+                Channel Tempo
+                <HelpTip label="Channel Tempo" text={SETTING_HELP.channel_tempo} />
+              </label>
               <select
                 value={channelTempo}
                 onChange={(e) => setChannelTempo(e.target.value as ChannelTempo)}
@@ -822,7 +939,10 @@ function ChannelEditor(props: {
               </select>
             </div>
             <div>
-              <label className="block text-xs text-slate-400">Max Video Age (hours)</label>
+              <label className="block text-xs text-slate-400">
+                Max Video Age (hours)
+                <HelpTip label="Max Video Age" text={SETTING_HELP.max_video_age_hours} />
+              </label>
               <input
                 type="number"
                 min={1}
@@ -831,9 +951,53 @@ function ChannelEditor(props: {
                 placeholder="No limit"
                 className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500"
               />
+              <div className="mt-1 flex flex-wrap gap-1">
+                {[
+                  { label: '1h', val: '1' },
+                  { label: '6h', val: '6' },
+                  { label: '24h', val: '24' },
+                  { label: '72h', val: '72' },
+                  { label: '7d', val: '168' },
+                  { label: 'Any', val: '' },
+                ].map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => setMaxVideoAgeHours(p.val)}
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                      maxVideoAgeHours === p.val
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-slate-200'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
             </div>
             <div>
-              <label className="block text-xs text-slate-400">Event Expires At</label>
+              <label className="block text-xs text-slate-400">
+                Scout Search Recency
+                <HelpTip label="Scout Search Recency" text={SETTING_HELP.scout_recency} />
+              </label>
+              <select
+                value={scoutRecency}
+                onChange={(e) => setScoutRecency(e.target.value as ScoutRecency)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
+              >
+                <option value="auto">Auto (News Desk = Week, Evergreen = Any)</option>
+                <option value="hour">Last Hour (Breaking / Live Events)</option>
+                <option value="today">Today (Last 24h)</option>
+                <option value="week">This Week</option>
+                <option value="month">This Month</option>
+                <option value="any">Any Time (Classic / Archive)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400">
+                Event Expires At
+                <HelpTip label="Event Expires At" text={SETTING_HELP.expires_at} />
+              </label>
               <input
                 type="datetime-local"
                 value={expiresAtLocal}
@@ -841,8 +1005,11 @@ function ChannelEditor(props: {
                 className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100"
               />
             </div>
-            <div>
-              <label className="block text-xs text-slate-400">Scout Topic (for overnight check)</label>
+            <div className="sm:col-span-2">
+              <label className="block text-xs text-slate-400">
+                Scout Topic (for overnight check)
+                <HelpTip label="Scout Topic" text={SETTING_HELP.scout_topic} />
+              </label>
               <input
                 type="text"
                 value={scoutTopic}
@@ -853,14 +1020,35 @@ function ChannelEditor(props: {
             </div>
           </div>
 
-          <label className="inline-flex items-center gap-2 text-xs text-slate-300">
-            <input
-              type="checkbox"
-              checked={overnightScout}
-              onChange={(e) => setOvernightScout(e.target.checked)}
-            />
-            Enable gentle overnight re-scouting (stages at most 1 pending draft/night with new candidate creators)
-          </label>
+          <div className="flex flex-col gap-2 pt-1">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={overnightScout}
+                onChange={(e) => setOvernightScout(e.target.checked)}
+              />
+              <span>
+                Enable gentle overnight re-scouting
+                <HelpTip label="Overnight Re-Scout" text={SETTING_HELP.overnight_scout_enabled} />
+              </span>
+            </label>
+            <label
+              className={`inline-flex items-center gap-2 pl-5 text-xs ${
+                overnightScout ? 'text-emerald-300' : 'text-slate-500'
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={overnightAutoApply}
+                disabled={!overnightScout}
+                onChange={(e) => setOvernightAutoApply(e.target.checked)}
+              />
+              <span>
+                <strong>Director Auto-Pilot</strong> — auto-add discovered sources without waiting for approval
+                <HelpTip label="Director Auto-Pilot" text={SETTING_HELP.overnight_scout_auto_apply} />
+              </span>
+            </label>
+          </div>
 
           {filterNote && (
             <div className="rounded-lg border border-sky-800/60 bg-sky-950/30 px-3 py-1.5 text-xs text-sky-200">
@@ -868,10 +1056,16 @@ function ChannelEditor(props: {
             </div>
           )}
         </div>
+        </SheetSection>
       )}
 
       {/* Assigned Subscriptions (YouTube VOD mode only) */}
       {channelMode === 'youtube' && (
+      <SheetSection
+        title={`Assigned YouTube Subscriptions (${sourceIds.length})`}
+        summary={`${sourceIds.length} active`}
+        defaultOpen={false}
+      >
       <div className="space-y-2">
         <div className="text-xs font-medium uppercase tracking-wide text-slate-400">
           Assigned YouTube Subscriptions ({sourceIds.length})
@@ -901,18 +1095,27 @@ function ChannelEditor(props: {
           </div>
         )}
       </div>
+      </SheetSection>
       )}
 
       {/* Post-Prime-Time Picker (YouTube VOD mode only) */}
       {channelMode === 'youtube' && (
-      <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
+      <SheetSection
+        title="Post-Prime-Time Movies"
+        summary={postPrimeSource === 'off' ? 'Off' : `${postPrimeSource} @ ${postPrimeStart}`}
+        defaultOpen={false}
+      >
+      <div className="space-y-3">
         <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-300">
           <Film className="h-4 w-4 text-sky-400" />
           Post-Prime-Time Programming
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div>
-            <label className="block text-xs text-slate-400">Source</label>
+            <label className="block text-xs text-slate-400">
+              Source
+              <HelpTip label="Post-Prime-Time Source" text={SETTING_HELP.post_prime_source} />
+            </label>
             <select
               value={postPrimeSource}
               onChange={(e) => setPostPrimeSource(e.target.value as PostPrimeSource)}
@@ -927,7 +1130,10 @@ function ChannelEditor(props: {
             </select>
           </div>
           <div>
-            <label className="block text-xs text-slate-400">Starts At</label>
+            <label className="block text-xs text-slate-400">
+              Starts At
+              <HelpTip label="Post-Prime Starts At" text={SETTING_HELP.post_prime_start} />
+            </label>
             <input
               type="time"
               value={postPrimeStart}
@@ -1037,14 +1243,23 @@ function ChannelEditor(props: {
             checked={allowOverrun}
             onChange={(e) => setAllowOverrun(e.target.checked)}
           />
-          Always let movies finish (never hard-cut mid-movie; overruns absorbed by maintenance window)
+          <span>
+            Always let movies finish (never hard-cut mid-movie)
+            <HelpTip label="Allow Movie Overrun" text={SETTING_HELP.allow_movie_overrun} />
+          </span>
         </label>
       </div>
+      </SheetSection>
       )}
 
       {/* Dayparts (YouTube VOD mode only) */}
       {channelMode === 'youtube' && (
-      <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/50 p-4">
+      <SheetSection
+        title={`Dayparting Rules (${channel.dayparts.length})`}
+        summary={channel.dayparts.length === 0 ? 'None' : `${channel.dayparts.length} block(s)`}
+        defaultOpen={false}
+      >
+      <div className="space-y-3">
         <div className="flex items-center gap-2 text-xs font-medium uppercase tracking-wide text-slate-300">
           <Clock className="h-4 w-4 text-sky-400" />
           Dayparting Rules
@@ -1136,7 +1351,45 @@ function ChannelEditor(props: {
           </div>
         </div>
       </div>
+      </SheetSection>
       )}
+      </div>
+    </div>
+  );
+}
+
+function SheetSection({
+  title,
+  summary,
+  defaultOpen = false,
+  children,
+}: {
+  title: string;
+  summary?: string;
+  defaultOpen?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className={`flex w-full items-center justify-between gap-3 px-5 py-3.5 text-left transition ${
+          open ? 'bg-white text-[#18181b]' : 'bg-[#fafaf9] text-zinc-700 hover:bg-zinc-100/80'
+        }`}
+      >
+        <div className="flex items-center gap-2 text-sm font-bold">
+          {open ? (
+            <ChevronDown className="h-4 w-4 text-[#1d4ed8]" />
+          ) : (
+            <ChevronRight className="h-4 w-4 text-zinc-400" />
+          )}
+          <span>{title}</span>
+        </div>
+        {summary && <span className="text-xs font-medium text-zinc-500">{summary}</span>}
+      </button>
+      {open && <div className="px-5 pb-5 pt-1">{children}</div>}
     </div>
   );
 }

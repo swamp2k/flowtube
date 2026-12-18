@@ -1543,8 +1543,15 @@ export function isOvernightScoutDue(db: DB, now: Date = new Date()): boolean {
  */
 export async function runOvernightScoutCheck(
   db: DB,
-  options: { now?: Date; fetchFn?: typeof fetch; jitterMs?: [number, number] } = {},
-): Promise<{ checked: boolean; channelId?: number; draftId?: number; skippedReason?: string }> {
+  options: { now?: Date; fetchFn?: typeof fetch; jitterMs?: [number, number]; skipPoll?: boolean } = {},
+): Promise<{
+  checked: boolean;
+  channelId?: number;
+  draftId?: number;
+  autoApplied?: boolean;
+  sourcesAdded?: number;
+  skippedReason?: string;
+}> {
   const now = options.now ?? new Date();
   const fetchFn = options.fetchFn ?? fetch;
   const [jitterMin, jitterMax] = options.jitterMs ?? [400, 800];
@@ -1597,9 +1604,15 @@ export async function runOvernightScoutCheck(
   );
 
   const query = (targetChannel.scout_topic || targetChannel.name).trim();
+  const effectiveRecency = (() => {
+    const r = targetChannel.scout_recency;
+    if (r === 'hour' || r === 'today' || r === 'week' || r === 'month') return r;
+    if (r === 'any') return undefined;
+    return targetChannel.channel_tempo === 'news_desk' ? 'week' : undefined;
+  })();
   const hits = await searchYoutubeVideos(query, {
     maxResults: 10,
-    recency: targetChannel.channel_tempo === 'news_desk' ? 'week' : 'month',
+    recency: effectiveRecency,
     fetchFn,
   });
 
@@ -1732,9 +1745,27 @@ export async function runOvernightScoutCheck(
     )
     .run(memo, JSON.stringify(payload));
 
+  const draftId = Number(info.lastInsertRowid);
+
+  if (targetChannel.overnight_scout_auto_apply) {
+    const applied = await applyScoutChannelDraft(db, draftId, undefined, {
+      fetchFn,
+      now,
+      skipPoll: options.skipPoll,
+    });
+    return {
+      checked: true,
+      channelId: targetChannel.id,
+      draftId,
+      autoApplied: true,
+      sourcesAdded: applied.sourcesAdded,
+    };
+  }
+
   return {
     checked: true,
     channelId: targetChannel.id,
-    draftId: Number(info.lastInsertRowid),
+    draftId,
+    autoApplied: false,
   };
 }

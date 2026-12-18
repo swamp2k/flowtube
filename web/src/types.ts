@@ -6,6 +6,7 @@ export type ChannelMode = 'youtube' | 'plex_247' | 'jellyfin_247' | 'youtube_liv
 export type YoutubeSourceType = 'channel' | 'playlist';
 export type PollPriority = 'normal' | 'hourly';
 export type ChannelTempo = 'evergreen' | 'news_desk';
+export type ScoutRecency = 'auto' | 'hour' | 'today' | 'week' | 'month' | 'any';
 export type PostPrimeSource =
   | 'off'
   | 'library_genre'
@@ -195,6 +196,8 @@ export interface TvChannel {
   expires_at?: string | null;
   scout_topic?: string | null;
   overnight_scout_enabled?: number;
+  overnight_scout_auto_apply?: number;
+  scout_recency?: ScoutRecency;
   sourceIds: number[];
   dayparts: Daypart[];
 }

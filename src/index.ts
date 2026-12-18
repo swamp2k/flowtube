@@ -74,12 +74,30 @@ async function main(): Promise<void> {
   const hw = await streamer.initHardware();
   app.log.info({ hw }, 'Hardware transcoding probe complete');
 
-  // Ensure initial EPG schedule exists if channels & videos are already present
-  const existingSlots = (
-    db.prepare('SELECT COUNT(*) as c FROM schedule_slots').get() as { c: number }
+  // Ensure EPG schedule has active/future coverage for all enabled channels on startup
+  const nowIso = new Date().toISOString();
+  const enabledChannelCount = (
+    db.prepare('SELECT COUNT(*) as c FROM tv_channels WHERE enabled = 1').get() as { c: number }
   ).c;
-  if (existingSlots === 0) {
-    await rebuildAllSchedules(db, { horizonHours: config.scheduleHorizonHours });
+  const coveredChannelCount = (
+    db
+      .prepare(
+        `SELECT COUNT(DISTINCT s.tv_channel_id) as c
+         FROM schedule_slots s
+         JOIN tv_channels c ON c.id = s.tv_channel_id
+         WHERE c.enabled = 1 AND s.end_time > ?`,
+      )
+      .get(nowIso) as { c: number }
+  ).c;
+  if (enabledChannelCount > 0 && coveredChannelCount < enabledChannelCount) {
+    app.log.info(
+      { enabledChannelCount, coveredChannelCount },
+      'Rebuilding EPG schedule on startup (missing active/future slots)',
+    );
+    await rebuildAllSchedules(db, {
+      preserveCurrentSlot: true,
+      horizonHours: config.scheduleHorizonHours,
+    });
   }
 
   // Background URL pre-resolver for fast (<1.5s) channel surfing
@@ -91,12 +109,16 @@ async function main(): Promise<void> {
     try {
       const pollRes = await pollAllSources(db, fetch, { respectTempoCadence: true });
       app.log.info({ pollRes }, 'Scheduled RSS poll complete');
+    } catch (err) {
+      app.log.error(err, 'Scheduled RSS poll failed');
+    }
+    try {
       await rebuildAllSchedules(db, {
         preserveCurrentSlot: true,
         horizonHours: config.scheduleHorizonHours,
       });
     } catch (err) {
-      app.log.error(err, 'Scheduled RSS poll failed');
+      app.log.error(err, 'Scheduled EPG rebuild failed');
     }
   }, pollMs);
 
