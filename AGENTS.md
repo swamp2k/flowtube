@@ -19,7 +19,7 @@
 - `GET /epg.xml` — 24-hour XMLTV EPG guide
 - `GET /stream/:channelId` — Lazy on-demand MPEG-TS stream proxy with zero-drift `seek_offset`
 - `GET /discover.json`, `/lineup_status.json`, `/lineup.json`, `/device.xml` — HDHomeRun tuner emulation (Plex)
-- `GET /api/*` — Web UI REST API (`health`, `status`, `settings`, `sources`, `channels`, `dayparts`, `schedule`, `jellyfin`)
+- `GET /api/*` — Web UI REST API (`health`, `status`, `settings`, `sources`, `channels`, `dayparts`, `schedule`, `director`, `acquisitions`, `plex`, `jellyfin`, `sonarr`, `radarr`, `copyarr`)
 
 ## Env Vars
 - `PORT` (default `8484`)
@@ -27,3 +27,4 @@
 - `CACHE_DIR` (default `/tmp/flowtube-cache`)
 - `TZ` (default `Europe/Copenhagen` in Docker)
 - `HOST_URL` (optional public base URL override for M3U/HDHR links; auto-detected from request `Host` header when unset)
+- `SONARR_URL`, `SONARR_API_KEY`, `RADARR_URL`, `RADARR_API_KEY`, `COPYARR_URL` (optional env fallbacks for the Acquisitions Desk; normally stored in SQLite `settings`)

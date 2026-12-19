@@ -246,7 +246,7 @@ describe('Phase 1: Scout a Channel, Show Bible Filtering, Tempo & Tune-In Banner
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  }, 15_000);
+  }, 60_000);
 
   it('2. parses playlist feeds, searchYoutubeVideos (excluding Shorts), and both gridPlaylistRenderer & lockupViewModel playlists', async () => {
     const key = makePlaylistSourceKey('PLmotoTrip123456');

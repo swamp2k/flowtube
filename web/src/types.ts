@@ -38,6 +38,21 @@ export interface AppSettings {
   director_last_review_at: string;
   xtream_username: string;
   xtream_password: string;
+  sonarr_url: string;
+  sonarr_api_key: string;
+  sonarr_allowed_indexer_ids: string;
+  radarr_url: string;
+  radarr_api_key: string;
+  radarr_allowed_indexer_ids: string;
+  copyarr_url: string;
+  acq_enabled: boolean;
+  acq_auto_download: boolean;
+  acq_max_active_seasons: number;
+  acq_max_weekly_movies: number;
+  acq_max_budget_gb: number;
+  acq_stall_timeout_hours: number;
+  acq_min_seeders: number;
+  acq_last_scout_at: string;
 }
 
 export interface YoutubeSource {
@@ -257,4 +272,92 @@ export interface StatusResponse {
     currentSlot: ScheduleSlot | null;
     nextSlot: ScheduleSlot | null;
   }>;
+}
+
+export type AcquisitionMediaKind = 'tv_season' | 'movie';
+export type AcquisitionStatus =
+  | 'planned'
+  | 'searching'
+  | 'downloading'
+  | 'transferring'
+  | 'indexing'
+  | 'ready'
+  | 'stalled'
+  | 'cancelled';
+
+export interface AcquisitionItem {
+  id: number;
+  media_kind: AcquisitionMediaKind;
+  tv_channel_id: number | null;
+  channel_name?: string | null;
+  channel_number?: number | null;
+  title: string;
+  year: number | null;
+  external_id: number;
+  season_number: number;
+  arr_item_id: number | null;
+  status: AcquisitionStatus;
+  indexer_id: number | null;
+  indexer_name: string | null;
+  release_guid: string | null;
+  release_title: string | null;
+  seeders: number | null;
+  size_bytes: number;
+  episode_count: number;
+  episode_file_count: number;
+  copyarr_job_state: string | null;
+  plex_rating_key: string | null;
+  rationale: string | null;
+  last_error: string | null;
+  requested_at: string;
+  grabbed_at: string | null;
+  copyarr_done_at: string | null;
+  ready_at: string | null;
+  updated_at: string;
+}
+
+export interface ArrIndexerInfo {
+  id: number;
+  name: string;
+  protocol: string;
+  priority: number;
+  enableRss: boolean;
+  enableAutomaticSearch: boolean;
+  enableInteractiveSearch: boolean;
+  likelyPrivate: boolean;
+}
+
+export interface AcquisitionsOverviewResponse {
+  settings: {
+    acq_enabled: boolean;
+    acq_auto_download: boolean;
+    acq_max_active_seasons: number;
+    acq_max_weekly_movies: number;
+    acq_max_budget_gb: number;
+    acq_stall_timeout_hours: number;
+    acq_min_seeders: number;
+    acq_last_scout_at: string;
+    sonarrConfigured: boolean;
+    radarrConfigured: boolean;
+    copyarrConfigured: boolean;
+    sonarrAllowedIndexerIds: number[];
+    radarrAllowedIndexerIds: number[];
+  };
+  budget: {
+    activeSeasons: number;
+    maxActiveSeasons: number;
+    moviesThisWeek: number;
+    maxWeeklyMovies: number;
+    usedBytes: number;
+    usedGb: number;
+    maxBudgetGb: number;
+    remainingBytes: number;
+  };
+  copyarr: {
+    reachable: boolean;
+    queueJobs: number;
+    doneJobs: number;
+    scanning: boolean;
+  };
+  items: AcquisitionItem[];
 }

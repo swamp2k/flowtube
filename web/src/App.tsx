@@ -1,13 +1,14 @@
 import { useCallback, useState } from 'react';
-import { Tv, Radio, Rss, Settings, Play, Gamepad2 } from 'lucide-react';
+import { Tv, Radio, Rss, Settings, Play, Gamepad2, Film } from 'lucide-react';
 import { StatusView } from './components/StatusView';
 import { ChannelsView } from './components/ChannelsView';
 import { SourcesView } from './components/SourcesView';
+import { AcquisitionsView } from './components/AcquisitionsView';
 import { SettingsView } from './components/SettingsView';
 import { WatchView } from './components/WatchView';
 import { useGamepad, type GamepadAction } from './hooks/useGamepad';
 
-type Tab = 'status' | 'channels' | 'sources' | 'settings';
+type Tab = 'status' | 'channels' | 'sources' | 'acquisitions' | 'settings';
 
 function parseWatchRoute(): { isWatch: boolean; channelNumber: number | null } {
   const m = window.location.pathname.match(/^\/watch(?:\/(\d+))?\/?$/i);
@@ -18,7 +19,13 @@ function parseWatchRoute(): { isWatch: boolean; channelNumber: number | null } {
 function resolveInitialTab(): Tab {
   const params = new URLSearchParams(window.location.search);
   const qTab = params.get('tab');
-  if (qTab === 'status' || qTab === 'channels' || qTab === 'sources' || qTab === 'settings') {
+  if (
+    qTab === 'status' ||
+    qTab === 'channels' ||
+    qTab === 'sources' ||
+    qTab === 'acquisitions' ||
+    qTab === 'settings'
+  ) {
     return qTab;
   }
   if (params.get('director') === '1' || params.get('draft')) {
@@ -43,7 +50,7 @@ export function App() {
       if (action === 'menu' || action === 'guide') {
         openWatchMode();
       } else if (action === 'prev_shoulder' || action === 'next_shoulder') {
-        const order: Tab[] = ['status', 'channels', 'sources', 'settings'];
+        const order: Tab[] = ['status', 'channels', 'sources', 'acquisitions', 'settings'];
         setTab((prev) => {
           const idx = order.indexOf(prev);
           const next = (idx + (action === 'next_shoulder' ? 1 : -1) + order.length) % order.length;
@@ -77,6 +84,7 @@ export function App() {
     { id: 'status', label: 'On Air', icon: Radio },
     { id: 'channels', label: 'Lineup', icon: Tv },
     { id: 'sources', label: 'Sources', icon: Rss },
+    { id: 'acquisitions', label: 'Acquisitions', icon: Film },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -134,6 +142,7 @@ export function App() {
         {tab === 'status' && <StatusView />}
         {tab === 'channels' && <ChannelsView />}
         {tab === 'sources' && <SourcesView />}
+        {tab === 'acquisitions' && <AcquisitionsView onOpenSettings={() => setTab('settings')} />}
         {tab === 'settings' && <SettingsView onOpenDirector={() => setTab('channels')} />}
       </main>
     </div>

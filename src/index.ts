@@ -14,6 +14,8 @@ import { pollAllSources } from './services/youtube.js';
 import { rebuildAllSchedules } from './services/scheduler.js';
 import { isRatingsReviewDue, runDirectorRatingsReview } from './services/ratingsReview.js';
 import { isOvernightScoutDue, runOvernightScoutCheck } from './services/director.js';
+import { advanceAcquisitionsPipeline } from './services/acquisitions.js';
+import { getSettings } from './services/settings.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -146,9 +148,23 @@ async function main(): Promise<void> {
     }
   }, 60 * 60 * 1000);
 
+  // 10-minute Acquisitions Desk pipeline watcher (Copyarr -> Sonarr/Radarr -> Plex -> Live EPG)
+  const acquisitionsTimer = setInterval(async () => {
+    try {
+      const s = getSettings(db);
+      if (s.acq_enabled) {
+        const acqRes = await advanceAcquisitionsPipeline(db);
+        app.log.info({ acqRes }, 'Acquisitions Desk pipeline tick complete');
+      }
+    } catch (err) {
+      app.log.error(err, 'Acquisitions Desk pipeline tick failed');
+    }
+  }, 10 * 60 * 1000);
+
   const shutdown = async () => {
     clearInterval(pollTimer);
     clearInterval(reviewCheckTimer);
+    clearInterval(acquisitionsTimer);
     streamer.stopAll();
     await app.close();
     db.close();

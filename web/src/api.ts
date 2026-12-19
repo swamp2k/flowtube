@@ -1,5 +1,8 @@
 import type {
+  AcquisitionItem,
+  AcquisitionsOverviewResponse,
   AppSettings,
+  ArrIndexerInfo,
   DirectorDraft,
   DirectorProposedChannel,
   EpgGuideResponse,
@@ -196,4 +199,69 @@ export const api = {
       '/api/llm/paseo/test',
       { method: 'POST', body: JSON.stringify({ host, password }) },
     ),
+
+  // Acquisitions Desk (Sonarr + Radarr + Copyarr)
+  testSonarr: (url?: string, apiKey?: string) =>
+    request<{ ok: boolean; version?: string; indexers?: ArrIndexerInfo[]; error?: string }>(
+      '/api/sonarr/test',
+      { method: 'POST', body: JSON.stringify({ url, apiKey }) },
+    ),
+  getSonarrIndexers: () => request<ArrIndexerInfo[]>('/api/sonarr/indexers'),
+  testRadarr: (url?: string, apiKey?: string) =>
+    request<{ ok: boolean; version?: string; indexers?: ArrIndexerInfo[]; error?: string }>(
+      '/api/radarr/test',
+      { method: 'POST', body: JSON.stringify({ url, apiKey }) },
+    ),
+  getRadarrIndexers: () => request<ArrIndexerInfo[]>('/api/radarr/indexers'),
+  testCopyarr: (url?: string) =>
+    request<{ reachable: boolean; scanning: boolean; queueJobs: number; doneJobs: number; error?: string }>(
+      '/api/copyarr/test',
+      { method: 'POST', body: JSON.stringify({ url }) },
+    ),
+  getAcquisitions: () => request<AcquisitionsOverviewResponse>('/api/acquisitions'),
+  scoutAcquisitions: (mode: 'both' | 'tv' | 'movies' = 'both', customPrompt = '') =>
+    request<{
+      ok: boolean;
+      plannedTv: number;
+      plannedMovies: number;
+      addedIds: number[];
+      autoDispatched: number;
+      error?: string;
+    }>('/api/acquisitions/scout', {
+      method: 'POST',
+      body: JSON.stringify({ mode, customPrompt }),
+    }),
+  addManualAcquisition: (payload: {
+    mediaKind: 'tv_season' | 'movie';
+    query: string;
+    seasonNumber?: number;
+    channelId?: number | null;
+  }) =>
+    request<{ ok: boolean; acquisition?: AcquisitionItem; error?: string }>(
+      '/api/acquisitions/manual',
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  tickAcquisitions: () =>
+    request<{
+      checked: number;
+      promotedReady: number;
+      stalled: number;
+      nextSeasonsPlanned: number;
+      dispatched: number;
+    }>('/api/acquisitions/tick', { method: 'POST', body: JSON.stringify({}) }),
+  previewPublicAcquisition: (id: number) =>
+    request<{
+      ok: boolean;
+      acquisition?: AcquisitionItem;
+      mode?: string;
+      blockedPrivateCount?: number;
+      error?: string;
+    }>(`/api/acquisitions/${id}/preview-public`, { method: 'POST', body: JSON.stringify({}) }),
+  grabAcquisition: (id: number) =>
+    request<{ ok: boolean; acquisition?: AcquisitionItem; error?: string }>(
+      `/api/acquisitions/${id}/grab`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+  deleteAcquisition: (id: number) =>
+    request<{ deleted: boolean }>(`/api/acquisitions/${id}`, { method: 'DELETE' }),
 };

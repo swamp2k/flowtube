@@ -52,6 +52,19 @@ import {
   listPlexPlaylists,
   testPlexConnection,
 } from '../services/plex.js';
+import {
+  getCopyarrStatus,
+  listArrIndexers,
+  testArrConnection,
+} from '../services/arrClients.js';
+import {
+  addManualAcquisitionPlan,
+  advanceAcquisitionsPipeline,
+  getAcquisitionsOverview,
+  grabPlannedAcquisition,
+  previewPublicReleaseForAcquisition,
+  scoutAcquisitionsWithDirector,
+} from '../services/acquisitions.js';
 import type { StreamManager } from '../services/streamer.js';
 import {
   ALLOWED_LOGO_MIME_TYPES,
@@ -899,5 +912,106 @@ export function registerApiRoutes(
     const host = req.body?.host ?? settings.llm_base_url;
     const password = req.body?.password ?? settings.llm_api_key;
     return await testPaseoConnection(host, password);
+  });
+
+  // --- Phase 2: Director's Acquisitions Desk (Sonarr + Radarr + Copyarr) ---
+
+  app.post<{ Body?: { url?: string; apiKey?: string } }>('/api/sonarr/test', async (req) => {
+    const settings = getSettings(db);
+    const url = req.body?.url ?? settings.sonarr_url;
+    const apiKey = req.body?.apiKey ?? settings.sonarr_api_key;
+    return await testArrConnection(url, apiKey);
+  });
+
+  app.get('/api/sonarr/indexers', async () => {
+    const settings = getSettings(db);
+    if (!settings.sonarr_url || !settings.sonarr_api_key) return [];
+    try {
+      return await listArrIndexers(settings.sonarr_url, settings.sonarr_api_key);
+    } catch {
+      return [];
+    }
+  });
+
+  app.post<{ Body?: { url?: string; apiKey?: string } }>('/api/radarr/test', async (req) => {
+    const settings = getSettings(db);
+    const url = req.body?.url ?? settings.radarr_url;
+    const apiKey = req.body?.apiKey ?? settings.radarr_api_key;
+    return await testArrConnection(url, apiKey);
+  });
+
+  app.get('/api/radarr/indexers', async () => {
+    const settings = getSettings(db);
+    if (!settings.radarr_url || !settings.radarr_api_key) return [];
+    try {
+      return await listArrIndexers(settings.radarr_url, settings.radarr_api_key);
+    } catch {
+      return [];
+    }
+  });
+
+  app.post<{ Body?: { url?: string } }>('/api/copyarr/test', async (req) => {
+    const settings = getSettings(db);
+    const url = req.body?.url ?? settings.copyarr_url;
+    return await getCopyarrStatus(url);
+  });
+
+  app.get('/api/acquisitions', async () => {
+    return await getAcquisitionsOverview(db);
+  });
+
+  app.post<{ Body?: { mode?: 'both' | 'tv' | 'movies'; customPrompt?: string } }>(
+    '/api/acquisitions/scout',
+    async (req, reply) => {
+      const res = await scoutAcquisitionsWithDirector(db, {
+        mode: req.body?.mode,
+        customPrompt: req.body?.customPrompt,
+      });
+      if (!res.ok) return reply.code(400).send(res);
+      return res;
+    },
+  );
+
+  app.post<{
+    Body?: {
+      mediaKind?: 'tv_season' | 'movie';
+      query?: string;
+      seasonNumber?: number;
+      channelId?: number | null;
+    };
+  }>('/api/acquisitions/manual', async (req, reply) => {
+    const mediaKind = req.body?.mediaKind === 'movie' ? 'movie' : 'tv_season';
+    const res = await addManualAcquisitionPlan(db, {
+      mediaKind,
+      query: req.body?.query ?? '',
+      seasonNumber: req.body?.seasonNumber,
+      channelId: req.body?.channelId,
+    });
+    if (!res.ok) return reply.code(400).send(res);
+    return reply.code(201).send(res);
+  });
+
+  app.post('/api/acquisitions/tick', async () => {
+    return await advanceAcquisitionsPipeline(db);
+  });
+
+  app.post<{ Params: { id: string } }>('/api/acquisitions/:id/preview-public', async (req, reply) => {
+    const id = Number(req.params.id);
+    const res = await previewPublicReleaseForAcquisition(db, id);
+    if (!res.ok) return reply.code(400).send(res);
+    return res;
+  });
+
+  app.post<{ Params: { id: string } }>('/api/acquisitions/:id/grab', async (req, reply) => {
+    const id = Number(req.params.id);
+    const res = await grabPlannedAcquisition(db, id);
+    if (!res.ok) return reply.code(400).send(res);
+    return res;
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/acquisitions/:id', async (req) => {
+    const id = Number(req.params.id);
+    db.prepare('DELETE FROM acquisitions WHERE id = ?').run(id);
+    return { deleted: true };
   });
 }

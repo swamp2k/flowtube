@@ -129,6 +129,46 @@ export interface DirectorDraftRow {
   applied_at: string | null;
 }
 
+export type AcquisitionMediaKind = 'tv_season' | 'movie';
+export type AcquisitionStatus =
+  | 'planned'
+  | 'searching'
+  | 'downloading'
+  | 'transferring'
+  | 'indexing'
+  | 'ready'
+  | 'stalled'
+  | 'cancelled';
+
+export interface AcquisitionRow {
+  id: number;
+  media_kind: AcquisitionMediaKind;
+  tv_channel_id: number | null;
+  title: string;
+  year: number | null;
+  external_id: number;
+  season_number: number;
+  arr_item_id: number | null;
+  status: AcquisitionStatus;
+  indexer_id: number | null;
+  indexer_name: string | null;
+  release_guid: string | null;
+  release_title: string | null;
+  seeders: number | null;
+  size_bytes: number;
+  episode_count: number;
+  episode_file_count: number;
+  copyarr_job_state: string | null;
+  plex_rating_key: string | null;
+  rationale: string | null;
+  last_error: string | null;
+  requested_at: string;
+  grabbed_at: string | null;
+  copyarr_done_at: string | null;
+  ready_at: string | null;
+  updated_at: string;
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 function ensureColumn(db: DB, table: string, column: string, definition: string): void {
@@ -181,12 +221,15 @@ export function openDatabase(dbPath: string): DB {
   }
   const db = new Database(dbPath);
   db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
 
   const schemaPath = path.join(__dirname, 'schema.sql');
-  const schemaSql = fs.readFileSync(schemaPath, 'utf8');
-  db.exec(schemaSql);
-  runMigrations(db);
+  const schemaSql = fs.readFileSync(schemaPath, 'utf8').replace(/^\s*PRAGMA\s+foreign_keys\s*=\s*ON\s*;/im, '');
+  db.transaction(() => {
+    db.exec(schemaSql);
+    runMigrations(db);
+  })();
   return db;
 }

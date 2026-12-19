@@ -30,6 +30,21 @@ export interface AppSettings {
   xtream_username: string;
   xtream_password: string;
   overnight_scout_last_run_at: string;
+  sonarr_url: string;
+  sonarr_api_key: string;
+  sonarr_allowed_indexer_ids: string;
+  radarr_url: string;
+  radarr_api_key: string;
+  radarr_allowed_indexer_ids: string;
+  copyarr_url: string;
+  acq_enabled: boolean;
+  acq_auto_download: boolean;
+  acq_max_active_seasons: number;
+  acq_max_weekly_movies: number;
+  acq_max_budget_gb: number;
+  acq_stall_timeout_hours: number;
+  acq_min_seeders: number;
+  acq_last_scout_at: string;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -57,6 +72,21 @@ export const DEFAULT_SETTINGS: AppSettings = {
   xtream_username: 'flowtube',
   xtream_password: 'flowtube',
   overnight_scout_last_run_at: '',
+  sonarr_url: '',
+  sonarr_api_key: '',
+  sonarr_allowed_indexer_ids: '',
+  radarr_url: '',
+  radarr_api_key: '',
+  radarr_allowed_indexer_ids: '',
+  copyarr_url: '',
+  acq_enabled: false,
+  acq_auto_download: false,
+  acq_max_active_seasons: 4,
+  acq_max_weekly_movies: 3,
+  acq_max_budget_gb: 200,
+  acq_stall_timeout_hours: 48,
+  acq_min_seeders: 3,
+  acq_last_scout_at: '',
 };
 
 export function getSettings(db: DB): AppSettings {
@@ -151,6 +181,36 @@ export function getSettings(db: DB): AppSettings {
       ? (map.get('xtream_password') ?? '')
       : process.env.XTREAM_PASSWORD ?? DEFAULT_SETTINGS.xtream_password,
     overnight_scout_last_run_at: map.get('overnight_scout_last_run_at') ?? '',
+    sonarr_url: (map.get('sonarr_url') || process.env.SONARR_URL || '').trim().replace(/\/+$/, ''),
+    sonarr_api_key: (map.get('sonarr_api_key') || process.env.SONARR_API_KEY || '').trim(),
+    sonarr_allowed_indexer_ids: (map.get('sonarr_allowed_indexer_ids') ?? '').trim(),
+    radarr_url: (map.get('radarr_url') || process.env.RADARR_URL || '').trim().replace(/\/+$/, ''),
+    radarr_api_key: (map.get('radarr_api_key') || process.env.RADARR_API_KEY || '').trim(),
+    radarr_allowed_indexer_ids: (map.get('radarr_allowed_indexer_ids') ?? '').trim(),
+    copyarr_url: (map.get('copyarr_url') || process.env.COPYARR_URL || '').trim().replace(/\/+$/, ''),
+    acq_enabled: (map.get('acq_enabled') ?? 'false') === 'true',
+    acq_auto_download: (map.get('acq_auto_download') ?? 'false') === 'true',
+    acq_max_active_seasons: Math.max(
+      1,
+      Number(map.get('acq_max_active_seasons') ?? DEFAULT_SETTINGS.acq_max_active_seasons) || 4,
+    ),
+    acq_max_weekly_movies: Math.max(
+      1,
+      Number(map.get('acq_max_weekly_movies') ?? DEFAULT_SETTINGS.acq_max_weekly_movies) || 3,
+    ),
+    acq_max_budget_gb: Math.max(
+      10,
+      Number(map.get('acq_max_budget_gb') ?? DEFAULT_SETTINGS.acq_max_budget_gb) || 200,
+    ),
+    acq_stall_timeout_hours: Math.max(
+      1,
+      Number(map.get('acq_stall_timeout_hours') ?? DEFAULT_SETTINGS.acq_stall_timeout_hours) || 48,
+    ),
+    acq_min_seeders: Math.max(
+      1,
+      Number(map.get('acq_min_seeders') ?? DEFAULT_SETTINGS.acq_min_seeders) || 3,
+    ),
+    acq_last_scout_at: map.get('acq_last_scout_at') ?? '',
   };
 }
 
@@ -179,7 +239,13 @@ export function updateSettings(db: DB, patch: Partial<AppSettings>): AppSettings
       if (!(k in DEFAULT_SETTINGS)) continue;
       const strVal = typeof v === 'boolean' ? String(v) : String(v);
       const normalized =
-        k === 'jellyfin_url' || k === 'plex_url' || k === 'llm_base_url' || k === 'flowtube_public_url'
+        k === 'jellyfin_url' ||
+        k === 'plex_url' ||
+        k === 'llm_base_url' ||
+        k === 'flowtube_public_url' ||
+        k === 'sonarr_url' ||
+        k === 'radarr_url' ||
+        k === 'copyarr_url'
           ? strVal.trim().replace(/\/+$/, '')
           : k === 'discord_webhook_url'
             ? strVal.trim()

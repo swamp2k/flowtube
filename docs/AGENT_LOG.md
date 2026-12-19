@@ -291,3 +291,13 @@
 - **Next steps:**
   - Deploy `src/services/plex.ts` fix to `tower` and rebuild EPG so the 3 Plex TV Show channels light up.
   - Phase 2: Fast-zap channel switching pass + **Director's Acquisitions Desk** (Sonarr + Radarr + Copyarr + Plex auto-pilot with strict disk/season budget).
+
+
+## 2026-12-20 — Phase 2: Director's Acquisitions Desk (Sonarr + Radarr + Copyarr -> Plex Pipeline)
+- **Agent:** Gemini Carbon (Medium)
+- **Summary of changes:**
+  - Added `acquisitions` table (`src/db/schema.sql`, `src/db/index.ts`) and Acquisitions Desk settings (`sonarr_url`, `sonarr_api_key`, `sonarr_allowed_indexer_ids`, `radarr_url`, `radarr_api_key`, `radarr_allowed_indexer_ids`, `copyarr_url`, `acq_enabled`, `acq_auto_download`, `acq_max_active_seasons=4`, `acq_max_weekly_movies=3`, `acq_max_budget_gb=200`, `acq_stall_timeout_hours=48`, `acq_min_seeders=3`) in `src/services/settings.ts`.
+  - Built zero-dependency Sonarr v3/v4, Radarr v3/v7, and Copyarr clients (`src/services/arrClients.ts`) with private-tracker detection (`isLikelyPrivateIndexer`), strictly unmonitored series/movie registration (`monitored: false`, `flowtube-director` tag), fail-closed public-indexer release filtering (`isAcceptablePublicRelease`), complete-season enforcement (Season Pack or 100% episode coverage), and Copyarr `/api/jobs` transfer matching.
+  - Built the 2-steps-ahead Acquisitions Desk engine (`src/services/acquisitions.ts`, `src/routes/api.ts`, `src/index.ts`): read-only AI Director scouting for Season-1 TV & Friday Night Movies, Dry-Run Public Search verification (`POST /api/acquisitions/:id/preview-public`), Copyarr → Sonarr/Radarr → Plex readiness watcher with automatic `rebuildChannelSchedule`, 75% Season-N progress lookahead to Season N+1, and 48h stall timeout cleanup.
+  - Built the **Acquisitions** tab (`web/src/components/AcquisitionsView.tsx`, `web/src/App.tsx`) and Settings panel (`web/src/components/SettingsView.tsx`) with Safe Dry-Run / Live Auto-Pilot toggle, Allowed Public Indexers checkboxes (`PRIVATE` vs `PUBLIC` badges), budget dashboard, manual/AI scouting, and one-click `Test Public Search`.
+  - Added `tests/acquisitions.test.ts` covering private-tracker fail-closed blocking, unmonitored Season-1-only registration, complete-season rule, Copyarr-to-Plex promotion, and 75% Season-2 lookahead.

@@ -19,6 +19,9 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
   const [jfTest, setJfTest] = useState<string | null>(null);
   const [plexTest, setPlexTest] = useState<string | null>(null);
   const [paseoTest, setPaseoTest] = useState<string | null>(null);
+  const [sonarrTest, setSonarrTest] = useState<string | null>(null);
+  const [radarrTest, setRadarrTest] = useState<string | null>(null);
+  const [copyarrTest, setCopyarrTest] = useState<string | null>(null);
   const [runningReview, setRunningReview] = useState(false);
   const [reviewResult, setReviewResult] = useState<RatingsReviewResponse | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
@@ -72,6 +75,36 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
       res.ok
         ? `Connected to Paseo v${res.daemonVersion ?? '?'} (available: ${(res.providers ?? []).join(', ') || 'none'})`
         : `Connection failed: ${res.error}`,
+    );
+  };
+
+  const handleTestSonarr = async () => {
+    setSonarrTest('Testing Sonarr…');
+    const res = await api.testSonarr(settings.sonarr_url, settings.sonarr_api_key);
+    setSonarrTest(
+      res.ok
+        ? `Connected to Sonarr v${res.version ?? '?'} (${(res.indexers ?? []).length} indexers)`
+        : `Connection failed: ${res.error}`,
+    );
+  };
+
+  const handleTestRadarr = async () => {
+    setRadarrTest('Testing Radarr…');
+    const res = await api.testRadarr(settings.radarr_url, settings.radarr_api_key);
+    setRadarrTest(
+      res.ok
+        ? `Connected to Radarr v${res.version ?? '?'} (${(res.indexers ?? []).length} indexers)`
+        : `Connection failed: ${res.error}`,
+    );
+  };
+
+  const handleTestCopyarr = async () => {
+    setCopyarrTest('Testing Copyarr…');
+    const res = await api.testCopyarr(settings.copyarr_url);
+    setCopyarrTest(
+      res.reachable
+        ? `Connected to Copyarr (Queue: ${res.queueJobs}, Done: ${res.doneJobs})`
+        : `Connection failed: ${res.error ?? 'Unreachable'}`,
     );
   };
 
@@ -600,6 +633,169 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
             Test Connection
           </button>
           {jfTest && <span className="text-xs text-slate-300">{jfTest}</span>}
+        </div>
+      </div>
+
+      {/* Director's Acquisitions Desk (Sonarr + Radarr + Copyarr) */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+          <Server className="h-4 w-4 text-emerald-400" />
+          Director’s Acquisitions Desk (Sonarr · Radarr · Copyarr)
+        </div>
+        <p className="text-xs text-slate-400">
+          Connects the Season-by-Season TV Syndicator and Friday Night Movie Scout. Manage Allowed Public Indexers and Dry-Run vs Auto-Pilot mode in the <strong>Acquisitions</strong> tab.
+        </p>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs text-slate-400">Sonarr URL</label>
+            <input
+              type="text"
+              value={settings.sonarr_url}
+              onChange={(e) => setSettings({ ...settings, sonarr_url: e.target.value })}
+              placeholder="http://192.168.50.50:8989"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">Sonarr API Key</label>
+            <input
+              type="password"
+              value={settings.sonarr_api_key}
+              onChange={(e) => setSettings({ ...settings, sonarr_api_key: e.target.value })}
+              placeholder="Sonarr API Key"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+            />
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => void handleTestSonarr()}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            Test Sonarr
+          </button>
+          {sonarrTest && <span className="text-xs text-slate-300">{sonarrTest}</span>}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs text-slate-400">Radarr URL</label>
+            <input
+              type="text"
+              value={settings.radarr_url}
+              onChange={(e) => setSettings({ ...settings, radarr_url: e.target.value })}
+              placeholder="http://192.168.50.50:7878"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">Radarr API Key</label>
+            <input
+              type="password"
+              value={settings.radarr_api_key}
+              onChange={(e) => setSettings({ ...settings, radarr_api_key: e.target.value })}
+              placeholder="Radarr API Key"
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+            />
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => void handleTestRadarr()}
+            className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+          >
+            Test Radarr
+          </button>
+          {radarrTest && <span className="text-xs text-slate-300">{radarrTest}</span>}
+        </div>
+
+        <div>
+          <label className="block text-xs text-slate-400">Copyarr URL</label>
+          <div className="mt-1 flex items-center gap-2">
+            <input
+              type="text"
+              value={settings.copyarr_url}
+              onChange={(e) => setSettings({ ...settings, copyarr_url: e.target.value })}
+              placeholder="http://192.168.50.50:8686"
+              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500"
+            />
+            <button
+              onClick={() => void handleTestCopyarr()}
+              className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            >
+              Test Copyarr
+            </button>
+          </div>
+          {copyarrTest && <div className="mt-1 text-xs text-slate-300">{copyarrTest}</div>}
+        </div>
+
+        <div className="grid gap-3 border-t border-slate-800 pt-4 sm:grid-cols-5">
+          <div>
+            <label className="block text-xs text-slate-400">Max TV Seasons</label>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={settings.acq_max_active_seasons}
+              onChange={(e) =>
+                setSettings({ ...settings, acq_max_active_seasons: Math.max(1, Number(e.target.value) || 4) })
+              }
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">Weekly Movies</label>
+            <input
+              type="number"
+              min={1}
+              max={15}
+              value={settings.acq_max_weekly_movies}
+              onChange={(e) =>
+                setSettings({ ...settings, acq_max_weekly_movies: Math.max(1, Number(e.target.value) || 3) })
+              }
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">Budget Cap (GB)</label>
+            <input
+              type="number"
+              min={10}
+              max={2000}
+              value={settings.acq_max_budget_gb}
+              onChange={(e) =>
+                setSettings({ ...settings, acq_max_budget_gb: Math.max(10, Number(e.target.value) || 200) })
+              }
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">Stall Timeout (h)</label>
+            <input
+              type="number"
+              min={1}
+              max={240}
+              value={settings.acq_stall_timeout_hours}
+              onChange={(e) =>
+                setSettings({ ...settings, acq_stall_timeout_hours: Math.max(1, Number(e.target.value) || 48) })
+              }
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">Min Seeders</label>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              value={settings.acq_min_seeders}
+              onChange={(e) =>
+                setSettings({ ...settings, acq_min_seeders: Math.max(1, Number(e.target.value) || 3) })
+              }
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+            />
+          </div>
         </div>
       </div>
     </div>
