@@ -244,7 +244,7 @@ export async function fetchPlexMoviesByLibraryGenre(
     let items = data.MediaContainer?.Metadata ?? [];
 
     // If genre key lookup didn't filter server-side, filter client-side by Genre tag
-    if (genre && !qs.has('genre')) {
+    if (genre && !qs.has('genre') && !qs.has('show.genre')) {
       const lower = genre.toLowerCase();
       items = items.filter((m) => (m.Genre ?? []).some((g) => g.tag?.toLowerCase() === lower));
     }
