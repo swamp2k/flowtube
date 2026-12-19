@@ -277,3 +277,17 @@
   - **Admin UI Makeover — Print TV Guide (`web/src/index.css`, `web/src/App.tsx`, `web/src/components/ChannelsView.tsx`, `web/src/components/HelpTip.tsx`, `design/admin-makeover/`):**
     - Created 4 side-by-side layout artboards on the Design Canvas (*Master Control Desk*, *Print TV Guide*, *Director's Room*, *Multiview Wall*) and implemented the chosen **Print TV Guide** aesthetic across the Admin UI (warm newsprint `#f5f3ee` canvas, crisp editorial white sheets, `#18181b` ink rules, broadcast cobalt `#1d4ed8` accents, tabular channel directory with search, and collapsible accordion sections in `ChannelsView.tsx`, while keeping `/watch` dark cinema mode untouched).
   - Added unit test in `tests/scout_channel.test.ts` verifying `scout_recency = 'hour'` (`sp=EgQIARAB`) and `overnight_scout_auto_apply = 1`.
+
+
+## 2026-12-20 — 25-Channel "1999 Cable Box" Dial Reboot, Custom Broadcast Logos & Plex Episode Genre Fix
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Audited all 37 live channels and 380 `tune_events` on `tower`, backed up SQLite to `/mnt/user/appdata/flowtube/flowtube.db.bak-pre25`, and rebuilt the live dial into a focused **25-channel 1999 Cable Box** lineup organized into 5 classic cable neighborhoods (News & Local, Early-2000s Discovery, Motors/Travel/Tech/Arcade, Prime TV & Plex 24/7, Music TV & 90s Nostalgia).
+  - Imported 29 new YouTube sources for the new concept networks (`#10 World Explained`, `#12 How It's Made`, `#20 Wild & Untamed`, `#54 Stage & Classic Rock`, `#56 VHS Time Machine`), configured smart daytime/prime/late-night dayparts (`>=4m` to `<=75m` TV-length bouncer) and visual-hook Show Bibles across all YouTube channels, and added 4 24/7 Plex channels (`#40 Comedy Central`, `#44 Sci-Fi & Crime TV`, `#46 Cartoon Retro`, `#48 HBO Cinema`) plus late-night Plex Documentary takeover on `#18 Investigative Docs`.
+  - Generated and uploaded 25 custom broadcast TV network logos to `POST /api/channels/:id/logo`.
+  - Fixed a Plex API bug in `src/services/plex.ts` (`fetchPlexMoviesByLibraryGenre`): Plex attaches genres to TV Shows (`type=2`) rather than individual Episodes (`type=4`), so episode genre queries now pass `show.genre=<key>` instead of `genre=<key>` (verified live against `tower` Plex: `0` → `1,556` Comedy episodes). All 58/58 Vitest tests pass.
+- **Gotchas / Decisions:**
+  - `#40 Comedy Central`, `#44 Sci-Fi & Crime TV`, and `#46 Cartoon Retro` will populate their 24/7 episode schedules as soon as the `src/services/plex.ts` fix is pushed/redeployed to the `flowtube` container on `tower` and `POST /api/schedule/rebuild` runs.
+- **Next steps:**
+  - Deploy `src/services/plex.ts` fix to `tower` and rebuild EPG so the 3 Plex TV Show channels light up.
+  - Phase 2: Fast-zap channel switching pass + **Director's Acquisitions Desk** (Sonarr + Radarr + Copyarr + Plex auto-pilot with strict disk/season budget).

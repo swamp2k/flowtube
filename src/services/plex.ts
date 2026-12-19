@@ -230,7 +230,7 @@ export async function fetchPlexMoviesByLibraryGenre(
           (d) => d.title?.toLowerCase() === genre.toLowerCase() || d.key === genre,
         );
         if (match?.key) {
-          qs.set('genre', match.key);
+          qs.set(detectedType === 'episode' ? 'show.genre' : 'genre', match.key);
         }
       }
     }
