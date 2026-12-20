@@ -131,7 +131,10 @@ describe('Phase 2: Director Acquisitions Desk (Sonarr + Radarr + Copyarr -> Plex
         return jsonRes([{ id: 6, path: '/tv' }]);
       }
       if (url.endsWith('/api/v3/qualityprofile')) {
-        return jsonRes([{ id: 6, name: 'HD - 720p/1080p' }]);
+        return jsonRes([
+          { id: 3, name: 'HD-720p' },
+          { id: 6, name: 'HD - 720p/1080p' },
+        ]);
       }
       if (url.endsWith('/api/v3/series') && method === 'POST') {
         const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
@@ -259,8 +262,8 @@ describe('Phase 2: Director Acquisitions Desk (Sonarr + Radarr + Copyarr -> Plex
     expect(blockedPreview.ok).toBe(false);
     expect(blockedPreview.error).toContain('Allowed Public Indexer');
 
-    // 4. Whitelist ONLY public indexer #12 (The Pirate Bay) and run Dry-Run Public Search
-    updateSettings(db, { sonarr_allowed_indexer_ids: '12' });
+    // 4. Whitelist ONLY public indexer #12 (The Pirate Bay) + select HD-720p (id:3) and run Dry-Run Public Search
+    updateSettings(db, { sonarr_allowed_indexer_ids: '12', sonarr_quality_profile_id: 3 });
     const preview = await previewPublicReleaseForAcquisition(db, acqId, mockFetch);
     expect(preview.ok).toBe(true);
     expect(preview.mode).toBe('season_pack');
@@ -269,8 +272,9 @@ describe('Phase 2: Director Acquisitions Desk (Sonarr + Radarr + Copyarr -> Plex
     expect(preview.acquisition?.release_title).toBe('Supernatural.S01.COMPLETE.1080p.BluRay.x264');
     expect(grabbedReleases).toHaveLength(0); // Still 0 downloads in preview!
 
-    // Verify Sonarr add payload was strictly UNMONITORED across all 15 seasons
+    // Verify Sonarr add payload used the explicit Quality Profile (id: 3) and was strictly UNMONITORED
     expect(postedSeriesPayloads).toHaveLength(1);
+    expect(postedSeriesPayloads[0].qualityProfileId).toBe(3);
     expect(postedSeriesPayloads[0].monitored).toBe(false);
     expect((postedSeriesPayloads[0].addOptions as Record<string, unknown>).searchForMissingEpisodes).toBe(
       false,

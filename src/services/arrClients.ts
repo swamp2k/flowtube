@@ -285,10 +285,19 @@ export async function ensureArrTag(
   return created.id;
 }
 
+export async function listArrQualityProfiles(
+  url: string,
+  apiKey: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<ArrQualityProfile[]> {
+  return (await arrFetchJson<ArrQualityProfile[]>(url, apiKey, '/qualityprofile', {}, fetchFn)) ?? [];
+}
+
 export async function pickDefaultRootAndProfile(
   url: string,
   apiKey: string,
   fetchFn: typeof fetch = fetch,
+  preferredProfileId?: number,
 ): Promise<{ rootFolderPath: string; qualityProfileId: number }> {
   const [roots, profiles] = await Promise.all([
     arrFetchJson<ArrRootFolder[]>(url, apiKey, '/rootfolder', {}, fetchFn),
@@ -297,7 +306,13 @@ export async function pickDefaultRootAndProfile(
   if (!roots?.length) throw new Error('No root folder configured');
   if (!profiles?.length) throw new Error('No quality profile configured');
 
+  const explicit =
+    preferredProfileId && preferredProfileId > 0
+      ? profiles.find((p) => p.id === preferredProfileId)
+      : undefined;
+
   const preferred =
+    explicit ||
     profiles.find((p) => /720p\/1080p/i.test(p.name)) ||
     profiles.find((p) => /1080p/i.test(p.name)) ||
     profiles.find((p) => /^any$/i.test(p.name)) ||
@@ -359,6 +374,7 @@ export async function ensureUnmonitoredSonarrSeries(
   apiKey: string,
   lookupItem: SonarrSeries,
   fetchFn: typeof fetch = fetch,
+  preferredProfileId?: number,
 ): Promise<SonarrSeries> {
   const existingList = await listSonarrSeries(url, apiKey, fetchFn);
   const existing = existingList.find((s) => s.tvdbId === lookupItem.tvdbId);
@@ -366,7 +382,7 @@ export async function ensureUnmonitoredSonarrSeries(
 
   const [tagId, defaults] = await Promise.all([
     ensureArrTag(url, apiKey, FLOWTUBE_ARR_TAG, fetchFn),
-    pickDefaultRootAndProfile(url, apiKey, fetchFn),
+    pickDefaultRootAndProfile(url, apiKey, fetchFn, preferredProfileId),
   ]);
 
   const unmonitoredSeasons = (lookupItem.seasons ?? []).map((s) => ({
@@ -472,6 +488,7 @@ export async function ensureUnmonitoredRadarrMovie(
   apiKey: string,
   lookupItem: RadarrMovie,
   fetchFn: typeof fetch = fetch,
+  preferredProfileId?: number,
 ): Promise<RadarrMovie> {
   const existingList = await listRadarrMovies(url, apiKey, fetchFn);
   const existing = existingList.find((m) => m.tmdbId === lookupItem.tmdbId);
@@ -479,7 +496,7 @@ export async function ensureUnmonitoredRadarrMovie(
 
   const [tagId, defaults] = await Promise.all([
     ensureArrTag(url, apiKey, FLOWTUBE_ARR_TAG, fetchFn),
-    pickDefaultRootAndProfile(url, apiKey, fetchFn),
+    pickDefaultRootAndProfile(url, apiKey, fetchFn, preferredProfileId),
   ]);
 
   const payload = {

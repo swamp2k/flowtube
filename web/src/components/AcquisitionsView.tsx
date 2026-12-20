@@ -19,6 +19,7 @@ import type {
   AcquisitionItem,
   AcquisitionsOverviewResponse,
   ArrIndexerInfo,
+  ArrQualityProfileInfo,
   TvChannel,
 } from '../types';
 
@@ -79,6 +80,8 @@ export function AcquisitionsView({ onOpenSettings }: { onOpenSettings?: () => vo
   const [overview, setOverview] = useState<AcquisitionsOverviewResponse | null>(null);
   const [sonarrIndexers, setSonarrIndexers] = useState<ArrIndexerInfo[]>([]);
   const [radarrIndexers, setRadarrIndexers] = useState<ArrIndexerInfo[]>([]);
+  const [sonarrProfiles, setSonarrProfiles] = useState<ArrQualityProfileInfo[]>([]);
+  const [radarrProfiles, setRadarrProfiles] = useState<ArrQualityProfileInfo[]>([]);
   const [plexChannels, setPlexChannels] = useState<TvChannel[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -100,9 +103,11 @@ export function AcquisitionsView({ onOpenSettings }: { onOpenSettings?: () => vo
       setPlexChannels(pChs);
       if (ov.settings.sonarrConfigured) {
         void api.getSonarrIndexers().then(setSonarrIndexers).catch(() => {});
+        void api.getSonarrProfiles().then(setSonarrProfiles).catch(() => {});
       }
       if (ov.settings.radarrConfigured) {
         void api.getRadarrIndexers().then(setRadarrIndexers).catch(() => {});
+        void api.getRadarrProfiles().then(setRadarrProfiles).catch(() => {});
       }
     } finally {
       setLoading(false);
@@ -121,6 +126,15 @@ export function AcquisitionsView({ onOpenSettings }: { onOpenSettings?: () => vo
     } catch {
       return raw;
     }
+  };
+
+  const updateQualityProfile = async (kind: 'sonarr' | 'radarr', profileId: number) => {
+    const patch =
+      kind === 'sonarr'
+        ? { sonarr_quality_profile_id: profileId }
+        : { radarr_quality_profile_id: profileId };
+    await api.updateSettings(patch);
+    await refresh();
   };
 
   const toggleAllowedIndexer = async (kind: 'sonarr' | 'radarr', indexerId: number) => {
@@ -420,6 +434,21 @@ export function AcquisitionsView({ onOpenSettings }: { onOpenSettings?: () => vo
                 {settings.sonarrAllowedIndexerIds.length} allowed
               </span>
             </div>
+            <div className="mb-3 flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2.5 py-1.5">
+              <label className="text-[11px] font-semibold text-slate-600">Quality Profile</label>
+              <select
+                value={settings.sonarrQualityProfileId}
+                onChange={(e) => void updateQualityProfile('sonarr', Number(e.target.value) || 0)}
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900"
+              >
+                <option value={0}>Auto (HD - 720p/1080p)</option>
+                {sonarrProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
             {sonarrIndexers.length === 0 ? (
               <p className="text-xs text-slate-500">No Sonarr indexers loaded yet.</p>
             ) : (
@@ -464,6 +493,21 @@ export function AcquisitionsView({ onOpenSettings }: { onOpenSettings?: () => vo
               <span className="text-[11px] font-semibold text-slate-500">
                 {settings.radarrAllowedIndexerIds.length} allowed
               </span>
+            </div>
+            <div className="mb-3 flex items-center justify-between gap-2 rounded border border-slate-200 bg-white px-2.5 py-1.5">
+              <label className="text-[11px] font-semibold text-slate-600">Quality Profile</label>
+              <select
+                value={settings.radarrQualityProfileId}
+                onChange={(e) => void updateQualityProfile('radarr', Number(e.target.value) || 0)}
+                className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-900"
+              >
+                <option value={0}>Auto (HD - 720p/1080p)</option>
+                {radarrProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
             </div>
             {radarrIndexers.length === 0 ? (
               <p className="text-xs text-slate-500">No Radarr indexers loaded yet.</p>

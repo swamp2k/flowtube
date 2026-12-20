@@ -41,9 +41,11 @@ export interface AppSettings {
   sonarr_url: string;
   sonarr_api_key: string;
   sonarr_allowed_indexer_ids: string;
+  sonarr_quality_profile_id: number;
   radarr_url: string;
   radarr_api_key: string;
   radarr_allowed_indexer_ids: string;
+  radarr_quality_profile_id: number;
   copyarr_url: string;
   acq_enabled: boolean;
   acq_auto_download: boolean;
@@ -327,6 +329,11 @@ export interface ArrIndexerInfo {
   likelyPrivate: boolean;
 }
 
+export interface ArrQualityProfileInfo {
+  id: number;
+  name: string;
+}
+
 export interface AcquisitionsOverviewResponse {
   settings: {
     acq_enabled: boolean;
@@ -342,6 +349,8 @@ export interface AcquisitionsOverviewResponse {
     copyarrConfigured: boolean;
     sonarrAllowedIndexerIds: number[];
     radarrAllowedIndexerIds: number[];
+    sonarrQualityProfileId: number;
+    radarrQualityProfileId: number;
   };
   budget: {
     activeSeasons: number;

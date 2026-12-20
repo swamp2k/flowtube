@@ -301,3 +301,10 @@
   - Built the 2-steps-ahead Acquisitions Desk engine (`src/services/acquisitions.ts`, `src/routes/api.ts`, `src/index.ts`): read-only AI Director scouting for Season-1 TV & Friday Night Movies, Dry-Run Public Search verification (`POST /api/acquisitions/:id/preview-public`), Copyarr → Sonarr/Radarr → Plex readiness watcher with automatic `rebuildChannelSchedule`, 75% Season-N progress lookahead to Season N+1, and 48h stall timeout cleanup.
   - Built the **Acquisitions** tab (`web/src/components/AcquisitionsView.tsx`, `web/src/App.tsx`) and Settings panel (`web/src/components/SettingsView.tsx`) with Safe Dry-Run / Live Auto-Pilot toggle, Allowed Public Indexers checkboxes (`PRIVATE` vs `PUBLIC` badges), budget dashboard, manual/AI scouting, and one-click `Test Public Search`.
   - Added `tests/acquisitions.test.ts` covering private-tracker fail-closed blocking, unmonitored Season-1-only registration, complete-season rule, Copyarr-to-Plex promotion, and 75% Season-2 lookahead.
+
+
+## 2026-12-20 — Configurable Sonarr & Radarr Quality Profile Selectors
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Added `sonarr_quality_profile_id` and `radarr_quality_profile_id` settings (`src/db/schema.sql`, `src/services/settings.ts`, `src/services/arrClients.ts`, `src/services/acquisitions.ts`) plus `GET /api/sonarr/profiles` and `GET /api/radarr/profiles` (`src/routes/api.ts`).
+  - Added live-populated **Quality Profile** dropdowns (`Auto (HD - 720p/1080p)` + all profiles from Sonarr/Radarr) in `AcquisitionsView.tsx` and `SettingsView.tsx`, and added explicit profile verification in `tests/acquisitions.test.ts`.

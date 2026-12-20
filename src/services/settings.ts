@@ -33,9 +33,11 @@ export interface AppSettings {
   sonarr_url: string;
   sonarr_api_key: string;
   sonarr_allowed_indexer_ids: string;
+  sonarr_quality_profile_id: number;
   radarr_url: string;
   radarr_api_key: string;
   radarr_allowed_indexer_ids: string;
+  radarr_quality_profile_id: number;
   copyarr_url: string;
   acq_enabled: boolean;
   acq_auto_download: boolean;
@@ -75,9 +77,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sonarr_url: '',
   sonarr_api_key: '',
   sonarr_allowed_indexer_ids: '',
+  sonarr_quality_profile_id: 0,
   radarr_url: '',
   radarr_api_key: '',
   radarr_allowed_indexer_ids: '',
+  radarr_quality_profile_id: 0,
   copyarr_url: '',
   acq_enabled: false,
   acq_auto_download: false,
@@ -184,9 +188,17 @@ export function getSettings(db: DB): AppSettings {
     sonarr_url: (map.get('sonarr_url') || process.env.SONARR_URL || '').trim().replace(/\/+$/, ''),
     sonarr_api_key: (map.get('sonarr_api_key') || process.env.SONARR_API_KEY || '').trim(),
     sonarr_allowed_indexer_ids: (map.get('sonarr_allowed_indexer_ids') ?? '').trim(),
+    sonarr_quality_profile_id: Math.max(
+      0,
+      Number(map.get('sonarr_quality_profile_id') ?? 0) || 0,
+    ),
     radarr_url: (map.get('radarr_url') || process.env.RADARR_URL || '').trim().replace(/\/+$/, ''),
     radarr_api_key: (map.get('radarr_api_key') || process.env.RADARR_API_KEY || '').trim(),
     radarr_allowed_indexer_ids: (map.get('radarr_allowed_indexer_ids') ?? '').trim(),
+    radarr_quality_profile_id: Math.max(
+      0,
+      Number(map.get('radarr_quality_profile_id') ?? 0) || 0,
+    ),
     copyarr_url: (map.get('copyarr_url') || process.env.COPYARR_URL || '').trim().replace(/\/+$/, ''),
     acq_enabled: (map.get('acq_enabled') ?? 'false') === 'true',
     acq_auto_download: (map.get('acq_auto_download') ?? 'false') === 'true',

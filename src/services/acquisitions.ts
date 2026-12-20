@@ -54,6 +54,8 @@ export interface AcquisitionsOverview {
     copyarrConfigured: boolean;
     sonarrAllowedIndexerIds: number[];
     radarrAllowedIndexerIds: number[];
+    sonarrQualityProfileId: number;
+    radarrQualityProfileId: number;
   };
   budget: AcquisitionsBudgetSummary;
   copyarr: CopyarrStatusSummary;
@@ -159,6 +161,8 @@ export async function getAcquisitionsOverview(
       copyarrConfigured: Boolean(settings.copyarr_url),
       sonarrAllowedIndexerIds: parseAllowedIndexerIds(settings.sonarr_allowed_indexer_ids),
       radarrAllowedIndexerIds: parseAllowedIndexerIds(settings.radarr_allowed_indexer_ids),
+      sonarrQualityProfileId: settings.sonarr_quality_profile_id,
+      radarrQualityProfileId: settings.radarr_quality_profile_id,
     },
     budget,
     copyarr,
@@ -481,6 +485,7 @@ export async function previewPublicReleaseForAcquisition(
         settings.sonarr_api_key,
         item,
         fetchFn,
+        settings.sonarr_quality_profile_id,
       );
       seriesId = added.id ?? null;
       const sInfo = (added.seasons ?? []).find((s) => s.seasonNumber === row.season_number);
@@ -575,6 +580,7 @@ export async function previewPublicReleaseForAcquisition(
       settings.radarr_api_key,
       item,
       fetchFn,
+      settings.radarr_quality_profile_id,
     );
     movieId = added.id ?? null;
   }

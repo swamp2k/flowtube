@@ -5,6 +5,7 @@ import { SETTING_HELP } from '../lib/settingHelp';
 import { HelpTip } from './HelpTip';
 import type {
   AppSettings,
+  ArrQualityProfileInfo,
   HwAccelMode,
   LlmProvider,
   RatingsReviewResponse,
@@ -22,12 +23,22 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
   const [sonarrTest, setSonarrTest] = useState<string | null>(null);
   const [radarrTest, setRadarrTest] = useState<string | null>(null);
   const [copyarrTest, setCopyarrTest] = useState<string | null>(null);
+  const [sonarrProfiles, setSonarrProfiles] = useState<ArrQualityProfileInfo[]>([]);
+  const [radarrProfiles, setRadarrProfiles] = useState<ArrQualityProfileInfo[]>([]);
   const [runningReview, setRunningReview] = useState(false);
   const [reviewResult, setReviewResult] = useState<RatingsReviewResponse | null>(null);
   const [reviewError, setReviewError] = useState<string | null>(null);
 
   useEffect(() => {
-    void api.getSettings().then(setSettings);
+    void api.getSettings().then((s) => {
+      setSettings(s);
+      if (s.sonarr_url && s.sonarr_api_key) {
+        void api.getSonarrProfiles().then(setSonarrProfiles).catch(() => {});
+      }
+      if (s.radarr_url && s.radarr_api_key) {
+        void api.getRadarrProfiles().then(setRadarrProfiles).catch(() => {});
+      }
+    });
   }, []);
 
   if (!settings) {
@@ -668,13 +679,30 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
             />
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <button
             onClick={() => void handleTestSonarr()}
             className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
           >
             Test Sonarr
           </button>
+          <div className="flex items-center gap-2">
+            <label className="text-xs text-slate-400">Quality Profile</label>
+            <select
+              value={settings.sonarr_quality_profile_id}
+              onChange={(e) =>
+                setSettings({ ...settings, sonarr_quality_profile_id: Number(e.target.value) || 0 })
+              }
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
+            >
+              <option value={0}>Auto (HD - 720p/1080p)</option>
+              {sonarrProfiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
           {sonarrTest && <span className="text-xs text-slate-300">{sonarrTest}</span>}
         </div>
 
@@ -700,13 +728,30 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
             />
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <button
             onClick={() => void handleTestRadarr()}
             className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700"
           >
             Test Radarr
           </button>
+          <div className="flex items-center gap-2">
+            <label className="text-xs text-slate-400">Quality Profile</label>
+            <select
+              value={settings.radarr_quality_profile_id}
+              onChange={(e) =>
+                setSettings({ ...settings, radarr_quality_profile_id: Number(e.target.value) || 0 })
+              }
+              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-slate-100"
+            >
+              <option value={0}>Auto (HD - 720p/1080p)</option>
+              {radarrProfiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
           {radarrTest && <span className="text-xs text-slate-300">{radarrTest}</span>}
         </div>
 

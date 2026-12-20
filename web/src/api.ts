@@ -3,6 +3,7 @@ import type {
   AcquisitionsOverviewResponse,
   AppSettings,
   ArrIndexerInfo,
+  ArrQualityProfileInfo,
   DirectorDraft,
   DirectorProposedChannel,
   EpgGuideResponse,
@@ -207,12 +208,14 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ url, apiKey }) },
     ),
   getSonarrIndexers: () => request<ArrIndexerInfo[]>('/api/sonarr/indexers'),
+  getSonarrProfiles: () => request<ArrQualityProfileInfo[]>('/api/sonarr/profiles'),
   testRadarr: (url?: string, apiKey?: string) =>
     request<{ ok: boolean; version?: string; indexers?: ArrIndexerInfo[]; error?: string }>(
       '/api/radarr/test',
       { method: 'POST', body: JSON.stringify({ url, apiKey }) },
     ),
   getRadarrIndexers: () => request<ArrIndexerInfo[]>('/api/radarr/indexers'),
+  getRadarrProfiles: () => request<ArrQualityProfileInfo[]>('/api/radarr/profiles'),
   testCopyarr: (url?: string) =>
     request<{ reachable: boolean; scanning: boolean; queueJobs: number; doneJobs: number; error?: string }>(
       '/api/copyarr/test',

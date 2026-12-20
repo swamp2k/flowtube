@@ -55,6 +55,7 @@ import {
 import {
   getCopyarrStatus,
   listArrIndexers,
+  listArrQualityProfiles,
   testArrConnection,
 } from '../services/arrClients.js';
 import {
@@ -933,6 +934,16 @@ export function registerApiRoutes(
     }
   });
 
+  app.get('/api/sonarr/profiles', async () => {
+    const settings = getSettings(db);
+    if (!settings.sonarr_url || !settings.sonarr_api_key) return [];
+    try {
+      return await listArrQualityProfiles(settings.sonarr_url, settings.sonarr_api_key);
+    } catch {
+      return [];
+    }
+  });
+
   app.post<{ Body?: { url?: string; apiKey?: string } }>('/api/radarr/test', async (req) => {
     const settings = getSettings(db);
     const url = req.body?.url ?? settings.radarr_url;
@@ -945,6 +956,16 @@ export function registerApiRoutes(
     if (!settings.radarr_url || !settings.radarr_api_key) return [];
     try {
       return await listArrIndexers(settings.radarr_url, settings.radarr_api_key);
+    } catch {
+      return [];
+    }
+  });
+
+  app.get('/api/radarr/profiles', async () => {
+    const settings = getSettings(db);
+    if (!settings.radarr_url || !settings.radarr_api_key) return [];
+    try {
+      return await listArrQualityProfiles(settings.radarr_url, settings.radarr_api_key);
     } catch {
       return [];
     }
