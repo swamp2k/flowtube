@@ -287,7 +287,8 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
         url: streamUrl,
       },
       {
-        enableWorker: true,
+        // Vite/Rollup production bundling breaks mpegts.js's webworkify-webpack blob worker
+        enableWorker: false,
         enableStashBuffer: true,
         stashInitialSize: 512 * 1024,
         liveBufferLatencyChasing: true,

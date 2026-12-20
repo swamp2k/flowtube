@@ -308,3 +308,10 @@
 - **Summary of changes:**
   - Added `sonarr_quality_profile_id` and `radarr_quality_profile_id` settings (`src/db/schema.sql`, `src/services/settings.ts`, `src/services/arrClients.ts`, `src/services/acquisitions.ts`) plus `GET /api/sonarr/profiles` and `GET /api/radarr/profiles` (`src/routes/api.ts`).
   - Added live-populated **Quality Profile** dropdowns (`Auto (HD - 720p/1080p)` + all profiles from Sonarr/Radarr) in `AcquisitionsView.tsx` and `SettingsView.tsx`, and added explicit profile verification in `tests/acquisitions.test.ts`.
+
+## 2026-12-20 — Fix `/watch` Stuck on "Locking onto signal…" (`mpegts.js` Worker Crash)
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Set `enableWorker: false` in `mpegts.createPlayer()` (`web/src/components/WatchView.tsx`) so `mpegts.js` runs on `PlayerEngineMainThread` instead of its `webworkify-webpack` blob Web Worker.
+- **Gotchas / Decisions:**
+  - Vite/Rollup production bundling breaks `mpegts.js`'s webpack-based blob worker, causing an uncaught `TypeError: Cannot read properties of undefined (reading 'call')` right after `MediaSource onSourceOpen` — silently preventing `GET /stream/:id` from ever being fetched and leaving `/watch` stuck on `"Locking onto signal…"`.
