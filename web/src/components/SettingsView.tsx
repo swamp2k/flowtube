@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Save, ShieldAlert, Clock, Server, Cpu, Sparkles, Bell, ArrowRight, Tv } from 'lucide-react';
+import { Save, ShieldAlert, Clock, Server, Cpu, Sparkles, Bell, ArrowRight, Tv, Subtitles } from 'lucide-react';
 import { api } from '../api';
 import { SETTING_HELP } from '../lib/settingHelp';
 import { HelpTip } from './HelpTip';
@@ -10,7 +10,9 @@ import type {
   LlmProvider,
   RatingsReviewResponse,
   StreamQuality,
+  SubtitleLanguagePref,
   VoteBouncerAction,
+  YoutubeSubtitleMode,
 } from '../types';
 
 export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }) {
@@ -524,6 +526,69 @@ export function SettingsView({ onOpenDirector }: { onOpenDirector?: () => void }
               <option value="1080p">1080p Full HD (6.0 Mbps — sharp picture)</option>
               <option value="1440p">1440p QHD (10 Mbps — prefers VP9, higher load)</option>
               <option value="4k">4K UHD 2160p (16 Mbps — prefers VP9, highest load)</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Global Subtitles / Closed Captions */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5 space-y-4">
+        <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
+          <Subtitles className="h-4 w-4 text-sky-400" />
+          Subtitles / Closed Captions (Global)
+        </div>
+        <p className="text-xs text-slate-400">
+          Burns subtitles directly into the live MPEG-TS stream so captions work everywhere (/watch, Plex, Jellyfin, Xbox Edge). Changing this applies immediately to active streams.
+        </p>
+        <label className="inline-flex items-center gap-2.5 text-sm text-slate-200">
+          <input
+            type="checkbox"
+            checked={settings.subtitles_enabled}
+            onChange={(e) => setSettings({ ...settings, subtitles_enabled: e.target.checked })}
+          />
+          Enable subtitles globally across all channels
+          <HelpTip label="Global Subtitles" text={SETTING_HELP.subtitles_enabled} />
+        </label>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs text-slate-400">
+              Subtitle Language Priority
+              <HelpTip label="Subtitle Language Priority" text={SETTING_HELP.subtitles_language} />
+            </label>
+            <select
+              value={settings.subtitles_language}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  subtitles_language: e.target.value as SubtitleLanguagePref,
+                })
+              }
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+            >
+              <option value="eng,dan">English → Danish fallback</option>
+              <option value="eng">English only</option>
+              <option value="dan,eng">Danish → English fallback</option>
+              <option value="dan">Danish only</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400">
+              YouTube Captions
+              <HelpTip label="YouTube Captions" text={SETTING_HELP.subtitles_youtube_mode} />
+            </label>
+            <select
+              value={settings.subtitles_youtube_mode}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  subtitles_youtube_mode: e.target.value as YoutubeSubtitleMode,
+                })
+              }
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-slate-100"
+            >
+              <option value="auto">Manual + auto-captions (recommended)</option>
+              <option value="manual">Manual captions only</option>
+              <option value="off">Plex only (skip YouTube)</option>
             </select>
           </div>
         </div>

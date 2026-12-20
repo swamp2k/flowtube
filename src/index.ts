@@ -33,7 +33,10 @@ export async function buildServer(options?: {
 }): Promise<BuiltServer> {
   const config: AppConfig = { ...loadConfig(), ...(options?.config ?? {}) };
   const db = openDatabase(config.dbPath);
-  const streamer = new StreamManager(db, options?.streamerDeps);
+  const streamer = new StreamManager(db, {
+    cacheDir: config.cacheDir,
+    ...(options?.streamerDeps ?? {}),
+  });
 
   const app = Fastify({ logger: options?.logger ?? true });
 

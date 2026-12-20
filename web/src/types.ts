@@ -1,6 +1,8 @@
 export type VoteBouncerAction = 'block' | 'graveyard' | 'allow';
 export type HwAccelMode = 'auto' | 'nvenc' | 'vaapi' | 'cpu';
 export type StreamQuality = '480p' | '720p' | '1080p' | '1440p' | '4k';
+export type SubtitleLanguagePref = 'eng,dan' | 'eng' | 'dan,eng' | 'dan';
+export type YoutubeSubtitleMode = 'auto' | 'manual' | 'off';
 export type LlmProvider = 'disabled' | 'openai' | 'anthropic' | 'gemini' | 'paseo';
 export type ChannelMode = 'youtube' | 'plex_247' | 'jellyfin_247' | 'youtube_live';
 export type YoutubeSourceType = 'channel' | 'playlist';
@@ -28,6 +30,9 @@ export interface AppSettings {
   plex_token: string;
   hw_accel: HwAccelMode;
   yt_stream_quality: StreamQuality;
+  subtitles_enabled: boolean;
+  subtitles_language: SubtitleLanguagePref;
+  subtitles_youtube_mode: YoutubeSubtitleMode;
   llm_provider: LlmProvider;
   llm_api_key: string;
   llm_base_url: string;

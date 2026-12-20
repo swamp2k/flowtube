@@ -322,3 +322,12 @@
   - Updated `fetchPlexMoviesByLibraryGenre()` (`src/services/plex.ts`) to filter Plex queries with `audioLanguage=eng` by default (preventing non-English-only shows/movies like *The Eternaut* from being scheduled on Plex channels).
   - Added `findPreferredEnglishAudioIndex()` and `resolvePlexStreamInfo()` (`src/services/plex.ts`) and wired `preferredAudioIndex` into `buildFfmpegArgs()` (`src/services/streamer.ts`) so dual-audio Plex files explicitly map `-map 0:v:0 -map 0:a:<engIdx>?` instead of falling back to track 0.
   - Added unit test in `tests/cable_flow.test.ts` covering `audioLanguage=eng` query filtering, dual-audio English track selection, and ffmpeg `-map` args.
+
+## 2026-12-21 — Global Subtitles / Closed Captions (Plex + YouTube) & `/watch` CC Toggle
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Added global subtitle settings (`subtitles_enabled`, `subtitles_language` defaulting to `eng,dan` English → Danish fallback, and `subtitles_youtube_mode` defaulting to `auto` manual + auto-captions) across `src/db/schema.sql`, `src/services/settings.ts`, `src/routes/api.ts`, and `web/src/types.ts`.
+  - Created `src/services/subtitles.ts` supporting Plex external sidecar HTTP downloads, Plex embedded SRT/ASS extraction cached in `CACHE_DIR/subs/`, YouTube WebVTT caption fetching via `yt-dlp` (with positive & negative caching), and zero-drift `-ss` PTS-shifted `libass` burn-in filters (`setpts=PTS+<seek>/TB,subtitles=...,setpts=PTS-STARTPTS`).
+  - Wired subtitle resolution into `src/services/plex.ts` and `src/services/streamer.ts`, plus `StreamManager.restartActiveSessions()` triggered automatically when subtitle settings change via `PUT /api/settings`.
+  - Added the **Subtitles / Closed Captions (Global)** settings card in `web/src/components/SettingsView.tsx`, help tips in `web/src/lib/settingHelp.ts`, and a live `CC` toggle button (plus `C` keyboard shortcut) in `web/src/components/WatchView.tsx`.
+  - Added `tests/subtitles.test.ts` covering language priority, Plex external/embedded selection, YouTube VTT selection, PTS-shifted ffmpeg filter generation, and settings persistence.

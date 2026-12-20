@@ -13,6 +13,7 @@ import {
   Radio,
   Info,
   Gamepad2,
+  Subtitles,
 } from 'lucide-react';
 import { api } from '../api';
 import {
@@ -74,6 +75,8 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [inputMode, setInputMode] = useState<'keyboard' | 'gamepad'>('keyboard');
   const [controllerToast, setControllerToast] = useState<string | null>(null);
+  const [subtitlesEnabled, setSubtitlesEnabled] = useState(false);
+  const [subtitlesBusy, setSubtitlesBusy] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -141,6 +144,10 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
 
   useEffect(() => {
     void loadGuide(true);
+    void api
+      .getSettings()
+      .then((s) => setSubtitlesEnabled(Boolean(s.subtitles_enabled)))
+      .catch(() => {});
     const guideInterval = window.setInterval(() => void loadGuide(false), 60_000);
     const clockInterval = window.setInterval(() => setNowMs(Date.now()), 5_000);
     return () => {
@@ -461,6 +468,24 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
     flashOsd(2500);
   }, [flashOsd]);
 
+  const toggleSubtitles = useCallback(async () => {
+    if (subtitlesBusy) return;
+    const next = !subtitlesEnabled;
+    setSubtitlesBusy(true);
+    setSubtitlesEnabled(next);
+    flashControllerToast(next ? 'Subtitles ON (applying…)' : 'Subtitles OFF', 3000);
+    flashOsd(3000);
+    try {
+      const updated = await api.updateSettings({ subtitles_enabled: next });
+      setSubtitlesEnabled(Boolean(updated.subtitles_enabled));
+    } catch {
+      setSubtitlesEnabled(!next);
+      flashControllerToast('Failed to update subtitles setting', 3000);
+    } finally {
+      setSubtitlesBusy(false);
+    }
+  }, [subtitlesBusy, subtitlesEnabled, flashControllerToast, flashOsd]);
+
   const adjustVolume = useCallback(
     (delta: number) => {
       setVolume((prev) => {
@@ -701,6 +726,9 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
       } else if (e.key === 'm' || e.key === 'M') {
         e.preventDefault();
         toggleMute();
+      } else if (e.key === 'c' || e.key === 'C') {
+        e.preventDefault();
+        void toggleSubtitles();
       } else if (e.key === 'f' || e.key === 'F') {
         e.preventDefault();
         void toggleFullscreen();
@@ -737,6 +765,7 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
     adjustVolume,
     recallLast,
     toggleMute,
+    toggleSubtitles,
     toggleFullscreen,
     toggleGuide,
     toggleOsd,
@@ -996,6 +1025,19 @@ export function WatchView({ initialChannelNumber, onExit }: WatchViewProps) {
           >
             <List className="h-4 w-4" />
             Guide
+          </button>
+          <button
+            onClick={() => void toggleSubtitles()}
+            disabled={subtitlesBusy}
+            title="Toggle Subtitles / Closed Captions (C)"
+            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold backdrop-blur disabled:opacity-60 ${
+              subtitlesEnabled
+                ? 'border-sky-400 bg-sky-600/80 text-white'
+                : 'border-white/15 bg-black/50 text-slate-200 hover:bg-white/15'
+            }`}
+          >
+            <Subtitles className="h-4 w-4" />
+            CC
           </button>
           <button
             onClick={toggleMute}

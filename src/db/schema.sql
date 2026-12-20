@@ -21,6 +21,9 @@ INSERT OR IGNORE INTO settings (key, value) VALUES
     ('plex_token', ''),
     ('hw_accel', 'auto'), -- 'auto' | 'nvenc' | 'vaapi' | 'cpu'
     ('yt_stream_quality', '720p'), -- '480p' | '720p' | '1080p' | '1440p' | '4k'
+    ('subtitles_enabled', 'false'),
+    ('subtitles_language', 'eng,dan'), -- 'eng,dan' | 'eng' | 'dan,eng' | 'dan'
+    ('subtitles_youtube_mode', 'auto'), -- 'auto' | 'manual' | 'off'
     ('llm_provider', 'disabled'), -- 'disabled' | 'openai' | 'anthropic' | 'gemini' | 'paseo'
     ('llm_api_key', ''),
     ('llm_base_url', ''),

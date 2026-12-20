@@ -6,6 +6,11 @@ import type { DB, ScheduleSlotRow, TvChannelRow } from '../db/index.js';
 import { getCurrentSlot } from './scheduler.js';
 import { buildJellyfinStreamUrl } from './jellyfin.js';
 import { resolvePlexStreamInfo, type PlexResolvedStream } from './plex.js';
+import {
+  buildSubtitleVfFilter,
+  resolvePlexSubtitleFile,
+  resolveYoutubeSubtitleFile,
+} from './subtitles.js';
 import { getSettings, type HwAccelMode, type StreamQuality } from './settings.js';
 import { TsContinuityNormalizer } from './tsNormalizer.js';
 
@@ -34,6 +39,7 @@ export interface StreamerDeps {
   urlCacheTtlMs?: number;
   hwCapabilities?: HwCapabilities;
   fontPath?: string | null;
+  cacheDir?: string;
   logger?: { info: (msg: string) => void; warn: (msg: string) => void; error: (msg: string) => void };
 }
 
@@ -551,6 +557,7 @@ export function buildFfmpegArgs(params: {
   channelName?: string;
   fontPath?: string | null;
   preferredAudioIndex?: number;
+  subtitlePath?: string | null;
 }): string[] {
   const {
     slot,
@@ -563,6 +570,7 @@ export function buildFfmpegArgs(params: {
     channelName,
     fontPath,
     preferredAudioIndex,
+    subtitlePath,
   } = params;
   const spec = getStreamQualitySpec(quality);
 
@@ -624,16 +632,17 @@ export function buildFfmpegArgs(params: {
   }
 
   // Real program stream (youtube, plex_movie, jellyfin_movie):
-  // Uniform resolution@30fps SAR 1:1 + single-pass dynaudnorm audio leveling
-  const programVfChain = buildCombinedVf(
-    [
-      `scale=${spec.width}:${spec.height}:force_original_aspect_ratio=decrease`,
-      `pad=${spec.width}:${spec.height}:(ow-iw)/2:(oh-ih)/2`,
-      'setsar=1',
-      'fps=30',
-    ],
-    hwAccel,
-  );
+  // Uniform resolution@30fps SAR 1:1 + optional burned-in subtitles + single-pass dynaudnorm audio leveling
+  const programVfParts = [
+    `scale=${spec.width}:${spec.height}:force_original_aspect_ratio=decrease`,
+    `pad=${spec.width}:${spec.height}:(ow-iw)/2:(oh-ih)/2`,
+    'setsar=1',
+    'fps=30',
+  ];
+  if (subtitlePath) {
+    programVfParts.push(buildSubtitleVfFilter(subtitlePath, seekOffsetSec));
+  }
+  const programVfChain = buildCombinedVf(programVfParts, hwAccel);
 
   const args: string[] = ['-hide_banner', '-loglevel', 'error', '-fflags', '+genpts', ...preInputArgs, '-re'];
   const isLiveStream = slot.item_type === 'youtube_live';
@@ -775,6 +784,7 @@ export function recordTuneEvent(
 interface ResolvedSlotMedia {
   urls: string[];
   preferredAudioIndex?: number;
+  subtitlePath?: string | null;
 }
 
 interface PrefetchedSlot {
@@ -792,6 +802,7 @@ class ChannelStreamSession {
   private readonly getActiveHwAccel: () => ActiveHwAccel;
   private readonly gracePeriodMs: number;
   private readonly fontPath?: string | null;
+  private readonly cacheDir: string;
   private readonly logger: NonNullable<StreamerDeps['logger']>;
   private readonly onEmpty: (channelId: number) => void;
 
@@ -830,6 +841,7 @@ class ChannelStreamSession {
     this.getActiveHwAccel = getActiveHwAccel;
     this.gracePeriodMs = deps.gracePeriodMs ?? 5000;
     this.fontPath = deps.fontPath;
+    this.cacheDir = deps.cacheDir ?? process.env.CACHE_DIR ?? '/tmp/flowtube-cache';
     this.logger = deps.logger ?? {
       info: (m) => console.log(`[streamer] ${m}`),
       warn: (m) => console.warn(`[streamer] ${m}`),
@@ -902,15 +914,28 @@ class ChannelStreamSession {
   }
 
   private async resolveSlotMedia(slot: ScheduleSlotRow, quality: StreamQuality): Promise<ResolvedSlotMedia> {
+    const settings = getSettings(this.db);
+    const wantSubs = settings.subtitles_enabled;
+
     if (slot.item_type === 'youtube') {
       try {
-        const urls = await this.urlCache.getOrResolve('vod', slot.external_id, quality, () =>
-          this.resolveYoutubeUrl(slot.external_id, quality),
-        );
+        const [urls, subtitlePath] = await Promise.all([
+          this.urlCache.getOrResolve('vod', slot.external_id, quality, () =>
+            this.resolveYoutubeUrl(slot.external_id, quality),
+          ),
+          wantSubs
+            ? resolveYoutubeSubtitleFile({
+                cacheDir: this.cacheDir,
+                videoId: slot.external_id,
+                langPref: settings.subtitles_language,
+                mode: settings.subtitles_youtube_mode,
+              }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
         this.db
           .prepare('UPDATE videos SET last_aired_at = CURRENT_TIMESTAMP WHERE yt_video_id = ?')
           .run(slot.external_id);
-        return { urls };
+        return { urls, subtitlePath };
       } catch (err) {
         this.logger.warn(
           `Channel ${this.channelId}: failed to resolve YouTube ${slot.external_id}: ${err instanceof Error ? err.message : String(err)}`,
@@ -945,7 +970,19 @@ class ChannelStreamSession {
         this.logger.warn(`Channel ${this.channelId}: Plex stream resolution failed for ${slot.external_id}`);
         return { urls: [] };
       }
-      return { urls: [plex.url], preferredAudioIndex: plex.audioStreamIndex };
+      let subtitlePath: string | null = null;
+      if (wantSubs && plex.streams && plex.plexBaseUrl && plex.plexToken) {
+        subtitlePath = await resolvePlexSubtitleFile({
+          cacheDir: this.cacheDir,
+          ratingKey: slot.external_id,
+          mediaUrl: plex.url,
+          plexBaseUrl: plex.plexBaseUrl,
+          plexToken: plex.plexToken,
+          streams: plex.streams,
+          langPref: settings.subtitles_language,
+        }).catch(() => null);
+      }
+      return { urls: [plex.url], preferredAudioIndex: plex.audioStreamIndex, subtitlePath };
     }
     return { urls: [] };
   }
@@ -1074,6 +1111,7 @@ class ChannelStreamSession {
       let remainingSec = 60;
       let sourceUrls: string[] = [];
       let preferredAudioIndex: number | undefined;
+      let subtitlePath: string | null = null;
 
       const prefetched = this.prefetchedSlot;
       this.prefetchedSlot = null;
@@ -1105,6 +1143,7 @@ class ChannelStreamSession {
               : await this.resolveSlotMedia(slot, quality);
           sourceUrls = resolved.urls;
           preferredAudioIndex = resolved.preferredAudioIndex;
+          subtitlePath = resolved.subtitlePath ?? null;
           if (sourceUrls.length === 0) {
             remainingSec = 15;
           }
@@ -1142,10 +1181,11 @@ class ChannelStreamSession {
         channelName,
         fontPath: this.fontPath,
         preferredAudioIndex,
+        subtitlePath,
       });
 
       this.logger.info(
-        `Channel ${this.channelId}: starting segment "${slot?.title ?? 'Standby Slate'}" hw=${hwAccel}${hwDecode ? '+cuda_dec' : ''} quality=${quality} seek=${seekOffsetSec}s rem=${remainingSec}s`,
+        `Channel ${this.channelId}: starting segment "${slot?.title ?? 'Standby Slate'}" hw=${hwAccel}${hwDecode ? '+cuda_dec' : ''} quality=${quality} seek=${seekOffsetSec}s rem=${remainingSec}s${subtitlePath ? ' subs=on' : ''}`,
       );
 
       this.spawnSegmentProcess({
@@ -1203,6 +1243,27 @@ class ChannelStreamSession {
         `Channel ${this.channelId}: segment error: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
+  }
+
+  /**
+   * Restart the active ffmpeg segment in place (keeping connected viewers alive) so
+   * live settings changes such as global subtitles take effect immediately.
+   */
+  restartCurrentSegment(): void {
+    if (this.stopped || this.viewers.size === 0) return;
+    this.prefetchedSlot = null;
+    if (this.ffmpeg) {
+      const old = this.ffmpeg;
+      this.ffmpeg = null;
+      try {
+        old.removeAllListeners('exit');
+        old.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+    }
+    this.starting = false;
+    void this.playNextSegment();
   }
 
   stop(): void {
@@ -1392,6 +1453,12 @@ export class StreamManager {
 
   getViewerCount(channelId: number): number {
     return this.sessions.get(channelId)?.viewerCount ?? 0;
+  }
+
+  restartActiveSessions(): void {
+    for (const session of this.sessions.values()) {
+      session.restartCurrentSegment();
+    }
   }
 
   getTotalViewers(): number {

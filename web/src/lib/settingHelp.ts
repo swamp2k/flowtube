@@ -78,6 +78,12 @@ export const SETTING_HELP = {
     'Offloads live MPEG-TS transcoding to your GPU (NVENC/VAAPI) instead of CPU. Auto probes your GPU on startup and falls back to CPU automatically if a stream fails.',
   yt_stream_quality:
     'Sets BOTH the YouTube source resolution fetched by yt-dlp and the live MPEG-TS broadcast output. Higher resolutions look sharper but use more GPU/bandwidth.',
+  subtitles_enabled:
+    'Global switch that burns closed captions directly into the live MPEG-TS broadcast for all channels (works in /watch, Plex, Jellyfin, and Xbox Edge). Can also be toggled live with the CC button or C key in /watch.',
+  subtitles_language:
+    'Language priority when picking subtitles from Plex (external sidecar or embedded SRT/ASS) and YouTube captions. Falls back to the second language if the first is missing.',
+  subtitles_youtube_mode:
+    'Controls whether YouTube channels fetch manual + auto-generated captions, manual captions only, or skip YouTube captions (Plex only).',
 
   // Global Settings — Plex / Jellyfin / Xtream
   plex_server:

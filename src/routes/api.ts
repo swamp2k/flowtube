@@ -150,6 +150,15 @@ export function registerApiRoutes(
       reevaluateAllVideos(db);
     }
 
+    // Apply subtitle setting changes immediately to any live viewer sessions
+    const subtitlesChanged =
+      before.subtitles_enabled !== updated.subtitles_enabled ||
+      before.subtitles_language !== updated.subtitles_language ||
+      before.subtitles_youtube_mode !== updated.subtitles_youtube_mode;
+    if (subtitlesChanged) {
+      streamer.restartActiveSessions();
+    }
+
     return updated;
   });
 

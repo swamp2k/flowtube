@@ -3,6 +3,8 @@ import type { DB } from '../db/index.js';
 export type VoteBouncerAction = 'block' | 'graveyard' | 'allow';
 export type HwAccelMode = 'auto' | 'nvenc' | 'vaapi' | 'cpu';
 export type StreamQuality = '480p' | '720p' | '1080p' | '1440p' | '4k';
+export type SubtitleLanguagePref = 'eng,dan' | 'eng' | 'dan,eng' | 'dan';
+export type YoutubeSubtitleMode = 'auto' | 'manual' | 'off';
 export type LlmProvider = 'disabled' | 'openai' | 'anthropic' | 'gemini' | 'paseo';
 
 export interface AppSettings {
@@ -18,6 +20,9 @@ export interface AppSettings {
   plex_token: string;
   hw_accel: HwAccelMode;
   yt_stream_quality: StreamQuality;
+  subtitles_enabled: boolean;
+  subtitles_language: SubtitleLanguagePref;
+  subtitles_youtube_mode: YoutubeSubtitleMode;
   llm_provider: LlmProvider;
   llm_api_key: string;
   llm_base_url: string;
@@ -62,6 +67,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   plex_token: '',
   hw_accel: 'auto',
   yt_stream_quality: '720p',
+  subtitles_enabled: false,
+  subtitles_language: 'eng,dan',
+  subtitles_youtube_mode: 'auto',
   llm_provider: 'disabled',
   llm_api_key: '',
   llm_base_url: '',
@@ -119,6 +127,19 @@ export function getSettings(db: DB): AppSettings {
       ? qualityRaw
       : '720p';
 
+  const subLangRaw = map.get('subtitles_language') ?? DEFAULT_SETTINGS.subtitles_language;
+  const subtitlesLanguage: SubtitleLanguagePref =
+    subLangRaw === 'eng,dan' ||
+    subLangRaw === 'eng' ||
+    subLangRaw === 'dan,eng' ||
+    subLangRaw === 'dan'
+      ? subLangRaw
+      : 'eng,dan';
+
+  const subYtRaw = map.get('subtitles_youtube_mode') ?? DEFAULT_SETTINGS.subtitles_youtube_mode;
+  const subtitlesYoutubeMode: YoutubeSubtitleMode =
+    subYtRaw === 'auto' || subYtRaw === 'manual' || subYtRaw === 'off' ? subYtRaw : 'auto';
+
   const dbProvider = map.get('llm_provider');
   const llmProvRaw =
     dbProvider && dbProvider !== 'disabled'
@@ -158,6 +179,9 @@ export function getSettings(db: DB): AppSettings {
     plex_token: map.get('plex_token') ?? '',
     hw_accel: hwAccel,
     yt_stream_quality: ytStreamQuality,
+    subtitles_enabled: (map.get('subtitles_enabled') ?? 'false') === 'true',
+    subtitles_language: subtitlesLanguage,
+    subtitles_youtube_mode: subtitlesYoutubeMode,
     llm_provider: llmProvider,
     llm_api_key: map.get('llm_api_key') || envApiKey,
     llm_base_url: (

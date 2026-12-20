@@ -141,8 +141,11 @@ export async function listPlexPlaylists(
   }
 }
 
-interface PlexStreamItem {
+export interface PlexStreamItem {
   streamType?: number;
+  codec?: string;
+  key?: string;
+  forced?: boolean;
   languageCode?: string;
   languageTag?: string;
   language?: string;
@@ -168,6 +171,9 @@ interface PlexMetadataItem {
 export interface PlexResolvedStream {
   url: string;
   audioStreamIndex?: number;
+  streams?: PlexStreamItem[];
+  plexBaseUrl?: string;
+  plexToken?: string;
 }
 
 function formatPlexTitle(item: PlexMetadataItem): string {
@@ -331,6 +337,9 @@ export async function resolvePlexStreamInfo(
     return {
       url: `${auth.url}${part.key}?X-Plex-Token=${encodeURIComponent(auth.token)}`,
       audioStreamIndex: findPreferredEnglishAudioIndex(part.Stream),
+      streams: part.Stream,
+      plexBaseUrl: auth.url,
+      plexToken: auth.token,
     };
   } catch {
     return null;
