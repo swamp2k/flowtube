@@ -389,13 +389,38 @@ export async function ensureUnmonitoredSonarrSeries(
     },
   };
 
-  return await arrFetchJson<SonarrSeries>(
+  const created = await arrFetchJson<SonarrSeries>(
     url,
     apiKey,
     '/series',
     { method: 'POST', body: JSON.stringify(payload) },
     fetchFn,
   );
+
+  // Sonarr populates episode rows asynchronously (`RefreshSeries`) over ~1-3s after POST /series.
+  // Poll `/episode?seriesId=` briefly so an immediate `/release?seriesId=&seasonNumber=` search sees the episodes.
+  if (created?.id) {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      try {
+        const eps = await arrFetchJson<unknown[]>(
+          url,
+          apiKey,
+          `/episode?seriesId=${created.id}`,
+          {},
+          fetchFn,
+          4000,
+        );
+        if (Array.isArray(eps) && eps.length > 0) {
+          return (await getSonarrSeriesById(url, apiKey, created.id, fetchFn)) ?? created;
+        }
+      } catch {
+        // ignore transient refresh check error
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  }
+
+  return created;
 }
 
 // --- Radarr Operations ---

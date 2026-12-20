@@ -139,6 +139,9 @@ describe('Phase 2: Director Acquisitions Desk (Sonarr + Radarr + Copyarr -> Plex
         sonarrSeriesAdded = true;
         return jsonRes({ ...body, id: 77 });
       }
+      if (url.includes('/api/v3/episode?seriesId=')) {
+        return jsonRes([{ id: 1, seasonNumber: 1, episodeNumber: 1 }]);
+      }
       if (url.includes('/api/v3/release?seriesId=77&seasonNumber=1')) {
         return jsonRes([
           // Private trackers with huge seeders — MUST BE BLOCKED!
