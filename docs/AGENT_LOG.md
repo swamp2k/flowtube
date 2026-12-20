@@ -315,3 +315,10 @@
   - Set `enableWorker: false` in `mpegts.createPlayer()` (`web/src/components/WatchView.tsx`) so `mpegts.js` runs on `PlayerEngineMainThread` instead of its `webworkify-webpack` blob Web Worker.
 - **Gotchas / Decisions:**
   - Vite/Rollup production bundling breaks `mpegts.js`'s webpack-based blob worker, causing an uncaught `TypeError: Cannot read properties of undefined (reading 'call')` right after `MediaSource onSourceOpen` — silently preventing `GET /stream/:id` from ever being fetched and leaving `/watch` stuck on `"Locking onto signal…"`.
+
+## 2026-12-21 — Enforce English Audio on Plex Channels & Dual-Audio Track Mapping
+- **Agent:** Gemini 4 Neon (Medium)
+- **Summary of changes:**
+  - Updated `fetchPlexMoviesByLibraryGenre()` (`src/services/plex.ts`) to filter Plex queries with `audioLanguage=eng` by default (preventing non-English-only shows/movies like *The Eternaut* from being scheduled on Plex channels).
+  - Added `findPreferredEnglishAudioIndex()` and `resolvePlexStreamInfo()` (`src/services/plex.ts`) and wired `preferredAudioIndex` into `buildFfmpegArgs()` (`src/services/streamer.ts`) so dual-audio Plex files explicitly map `-map 0:v:0 -map 0:a:<engIdx>?` instead of falling back to track 0.
+  - Added unit test in `tests/cable_flow.test.ts` covering `audioLanguage=eng` query filtering, dual-audio English track selection, and ffmpeg `-map` args.

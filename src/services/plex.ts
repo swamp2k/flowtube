@@ -141,6 +141,15 @@ export async function listPlexPlaylists(
   }
 }
 
+interface PlexStreamItem {
+  streamType?: number;
+  languageCode?: string;
+  languageTag?: string;
+  language?: string;
+  default?: boolean;
+  selected?: boolean;
+}
+
 interface PlexMetadataItem {
   ratingKey?: string;
   title?: string;
@@ -153,7 +162,12 @@ interface PlexMetadataItem {
   thumb?: string;
   grandparentThumb?: string;
   Genre?: Array<{ tag?: string }>;
-  Media?: Array<{ Part?: Array<{ key?: string }> }>;
+  Media?: Array<{ Part?: Array<{ key?: string; Stream?: PlexStreamItem[] }> }>;
+}
+
+export interface PlexResolvedStream {
+  url: string;
+  audioStreamIndex?: number;
 }
 
 function formatPlexTitle(item: PlexMetadataItem): string {
@@ -191,7 +205,7 @@ export async function fetchPlexMoviesByLibraryGenre(
   libraryId: string,
   genre: string,
   fetchFn: typeof fetch = fetch,
-  options: { mediaType?: 'movie' | 'episode'; limit?: number } = {},
+  options: { mediaType?: 'movie' | 'episode'; limit?: number; audioLanguage?: string } = {},
 ): Promise<PlexMovieItem[]> {
   const auth = getPlexAuth(db);
   if (!auth) return [];
@@ -217,6 +231,10 @@ export async function fetchPlexMoviesByLibraryGenre(
 
     // Resolve genre key if a genre name was supplied
     const qs = new URLSearchParams({ type: plexType, sort: 'random' });
+    const audioLanguage = options.audioLanguage === undefined ? 'eng' : options.audioLanguage.trim();
+    if (audioLanguage) {
+      qs.set('audioLanguage', audioLanguage);
+    }
     if (genre) {
       const genreRes = await fetchFn(
         `${auth.url}/library/sections/${encodeURIComponent(targetLibraryId)}/genre`,
@@ -275,13 +293,31 @@ export async function fetchPlexPlaylistItems(
 }
 
 /**
- * Resolve direct original-file stream URL for a Plex item by ratingKey.
+ * Pick the 0-based audio track index for English when a Plex file has multiple audio streams
+ * (e.g. dual-audio Spanish/Japanese + English MKVs). Returns undefined when there is only one
+ * audio track or no English track is tagged so ffmpeg uses its default mapping.
  */
-export async function resolvePlexStreamUrl(
+export function findPreferredEnglishAudioIndex(streams?: PlexStreamItem[]): number | undefined {
+  if (!streams || streams.length === 0) return undefined;
+  const audioStreams = streams.filter((s) => s.streamType === 2);
+  if (audioStreams.length <= 1) return undefined;
+  const idx = audioStreams.findIndex((s) => {
+    const code = (s.languageCode ?? '').toLowerCase();
+    const tag = (s.languageTag ?? '').toLowerCase();
+    const lang = (s.language ?? '').toLowerCase();
+    return code === 'eng' || tag === 'en' || tag.startsWith('en-') || lang === 'english';
+  });
+  return idx >= 0 ? idx : undefined;
+}
+
+/**
+ * Resolve direct original-file stream URL + preferred English audio track index for a Plex item.
+ */
+export async function resolvePlexStreamInfo(
   db: DB,
   ratingKey: string,
   fetchFn: typeof fetch = fetch,
-): Promise<string | null> {
+): Promise<PlexResolvedStream | null> {
   const auth = getPlexAuth(db);
   if (!auth || !ratingKey) return null;
   try {
@@ -290,10 +326,25 @@ export async function resolvePlexStreamUrl(
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { MediaContainer?: { Metadata?: PlexMetadataItem[] } };
-    const partKey = data.MediaContainer?.Metadata?.[0]?.Media?.[0]?.Part?.[0]?.key;
-    if (!partKey) return null;
-    return `${auth.url}${partKey}?X-Plex-Token=${encodeURIComponent(auth.token)}`;
+    const part = data.MediaContainer?.Metadata?.[0]?.Media?.[0]?.Part?.[0];
+    if (!part?.key) return null;
+    return {
+      url: `${auth.url}${part.key}?X-Plex-Token=${encodeURIComponent(auth.token)}`,
+      audioStreamIndex: findPreferredEnglishAudioIndex(part.Stream),
+    };
   } catch {
     return null;
   }
+}
+
+/**
+ * Resolve direct original-file stream URL for a Plex item by ratingKey.
+ */
+export async function resolvePlexStreamUrl(
+  db: DB,
+  ratingKey: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<string | null> {
+  const info = await resolvePlexStreamInfo(db, ratingKey, fetchFn);
+  return info?.url ?? null;
 }

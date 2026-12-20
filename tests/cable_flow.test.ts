@@ -11,6 +11,11 @@ import { rebuildAllSchedules, rebuildChannelSchedule } from '../src/services/sch
 import { applyDirectorDraft, proposeInitialLineup } from '../src/services/director.js';
 import { updateSettings } from '../src/services/settings.js';
 import { generateXmltv } from '../src/services/epg.js';
+import {
+  fetchPlexMoviesByLibraryGenre,
+  findPreferredEnglishAudioIndex,
+  resolvePlexStreamInfo,
+} from '../src/services/plex.js';
 import type { ScheduleSlotRow, TvChannelRow } from '../src/db/index.js';
 
 describe('Cable Flow — Fast-Zap Backend & URL Pre-Resolver', () => {
@@ -399,6 +404,118 @@ describe('Cable Flow — /api/epg/guide & /api/stream/:id/prewarm', () => {
   });
 });
 
+describe('Plex English Audio Enforcement', () => {
+  it('queries Plex with audioLanguage=eng by default and maps English track on dual-audio files', async () => {
+    const db = openDatabase(':memory:');
+    updateSettings(db, { plex_url: 'http://plex.local:32400', plex_token: 'tok123' });
+
+    const seenUrls: string[] = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.endsWith('/library/sections')) {
+        return new Response(
+          JSON.stringify({ MediaContainer: { Directory: [{ key: '2', title: 'TV Shows', type: 'show' }] } }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/library/sections/2/genre')) {
+        return new Response(
+          JSON.stringify({ MediaContainer: { Directory: [{ key: '13539', title: 'Sci-Fi & Fantasy' }] } }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/library/sections/2/all')) {
+        return new Response(
+          JSON.stringify({
+            MediaContainer: {
+              Metadata: [
+                {
+                  ratingKey: '4907',
+                  type: 'episode',
+                  grandparentTitle: 'Supernatural',
+                  parentIndex: 4,
+                  index: 16,
+                  title: 'On the Head of a Pin',
+                  duration: 2449000,
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/library/metadata/4907')) {
+        return new Response(
+          JSON.stringify({
+            MediaContainer: {
+              Metadata: [
+                {
+                  ratingKey: '4907',
+                  Media: [
+                    {
+                      Part: [
+                        {
+                          key: '/library/parts/99/file.mkv',
+                          Stream: [
+                            { streamType: 1 },
+                            { streamType: 2, languageCode: 'spa', languageTag: 'es', language: 'Español' },
+                            { streamType: 2, languageCode: 'eng', languageTag: 'en', language: 'English' },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const items = await fetchPlexMoviesByLibraryGenre(db, '2', 'Sci-Fi & Fantasy', mockFetch, {
+      mediaType: 'episode',
+    });
+    expect(items).toHaveLength(1);
+    const allQuery = seenUrls.find((u) => u.includes('/library/sections/2/all')) ?? '';
+    expect(allQuery).toContain('show.genre=13539');
+    expect(allQuery).toContain('audioLanguage=eng');
+
+    const resolved = await resolvePlexStreamInfo(db, '4907', mockFetch);
+    expect(resolved?.url).toContain('/library/parts/99/file.mkv?X-Plex-Token=tok123');
+    expect(resolved?.audioStreamIndex).toBe(1);
+    expect(findPreferredEnglishAudioIndex([{ streamType: 2, languageCode: 'eng' }])).toBeUndefined();
+
+    const slot: ScheduleSlotRow = {
+      id: 1,
+      tv_channel_id: 61,
+      item_type: 'plex_movie',
+      external_id: '4907',
+      title: 'Supernatural S04E16',
+      description: '',
+      thumbnail_url: '',
+      start_time: new Date().toISOString(),
+      end_time: new Date(Date.now() + 2400_000).toISOString(),
+      duration_sec: 2400,
+    };
+    const ffArgs = buildFfmpegArgs({
+      slot,
+      seekOffsetSec: 10,
+      remainingSec: 2390,
+      sourceUrls: [resolved!.url],
+      preferredAudioIndex: resolved!.audioStreamIndex,
+    });
+    const mapIdx = ffArgs.indexOf('-map');
+    expect(mapIdx).toBeGreaterThan(-1);
+    expect(ffArgs.slice(mapIdx, mapIdx + 4)).toEqual(['-map', '0:v:0', '-map', '0:a:1?']);
+
+    db.close();
+  });
+});
+
 describe('Xtream Codes API Compatibility', () => {
   it('supports auth, configurable simple/blank passwords, categories, streams, EPG, xmltv.php, and HEAD /live', async () => {
     const { app, db } = await buildServer({
@@ -470,6 +587,118 @@ describe('Xtream Codes API Compatibility', () => {
     expect((openAuth.json() as { user_info: { auth: number } }).user_info.auth).toBe(1);
 
     await app.close();
+    db.close();
+  });
+});
+
+describe('Plex English Audio Enforcement', () => {
+  it('queries Plex with audioLanguage=eng by default and maps English track on dual-audio files', async () => {
+    const db = openDatabase(':memory:');
+    updateSettings(db, { plex_url: 'http://plex.local:32400', plex_token: 'tok123' });
+
+    const seenUrls: string[] = [];
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.endsWith('/library/sections')) {
+        return new Response(
+          JSON.stringify({ MediaContainer: { Directory: [{ key: '2', title: 'TV Shows', type: 'show' }] } }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/library/sections/2/genre')) {
+        return new Response(
+          JSON.stringify({ MediaContainer: { Directory: [{ key: '13539', title: 'Sci-Fi & Fantasy' }] } }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/library/sections/2/all')) {
+        return new Response(
+          JSON.stringify({
+            MediaContainer: {
+              Metadata: [
+                {
+                  ratingKey: '4907',
+                  type: 'episode',
+                  grandparentTitle: 'Supernatural',
+                  parentIndex: 4,
+                  index: 16,
+                  title: 'On the Head of a Pin',
+                  duration: 2449000,
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/library/metadata/4907')) {
+        return new Response(
+          JSON.stringify({
+            MediaContainer: {
+              Metadata: [
+                {
+                  ratingKey: '4907',
+                  Media: [
+                    {
+                      Part: [
+                        {
+                          key: '/library/parts/99/file.mkv',
+                          Stream: [
+                            { streamType: 1 },
+                            { streamType: 2, languageCode: 'spa', languageTag: 'es', language: 'Español' },
+                            { streamType: 2, languageCode: 'eng', languageTag: 'en', language: 'English' },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const items = await fetchPlexMoviesByLibraryGenre(db, '2', 'Sci-Fi & Fantasy', mockFetch, {
+      mediaType: 'episode',
+    });
+    expect(items).toHaveLength(1);
+    const allQuery = seenUrls.find((u) => u.includes('/library/sections/2/all')) ?? '';
+    expect(allQuery).toContain('show.genre=13539');
+    expect(allQuery).toContain('audioLanguage=eng');
+
+    const resolved = await resolvePlexStreamInfo(db, '4907', mockFetch);
+    expect(resolved?.url).toContain('/library/parts/99/file.mkv?X-Plex-Token=tok123');
+    expect(resolved?.audioStreamIndex).toBe(1);
+    expect(findPreferredEnglishAudioIndex([{ streamType: 2, languageCode: 'eng' }])).toBeUndefined();
+
+    const slot: ScheduleSlotRow = {
+      id: 1,
+      tv_channel_id: 61,
+      item_type: 'plex_movie',
+      external_id: '4907',
+      title: 'Supernatural S04E16',
+      description: '',
+      thumbnail_url: '',
+      start_time: new Date().toISOString(),
+      end_time: new Date(Date.now() + 2400_000).toISOString(),
+      duration_sec: 2400,
+    };
+    const ffArgs = buildFfmpegArgs({
+      slot,
+      seekOffsetSec: 10,
+      remainingSec: 2390,
+      sourceUrls: [resolved!.url],
+      preferredAudioIndex: resolved!.audioStreamIndex,
+    });
+    const mapIdx = ffArgs.indexOf('-map');
+    expect(mapIdx).toBeGreaterThan(-1);
+    expect(ffArgs.slice(mapIdx, mapIdx + 4)).toEqual(['-map', '0:v:0', '-map', '0:a:1?']);
+
     db.close();
   });
 });

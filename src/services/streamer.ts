@@ -5,7 +5,7 @@ import type { ServerResponse } from 'node:http';
 import type { DB, ScheduleSlotRow, TvChannelRow } from '../db/index.js';
 import { getCurrentSlot } from './scheduler.js';
 import { buildJellyfinStreamUrl } from './jellyfin.js';
-import { resolvePlexStreamUrl } from './plex.js';
+import { resolvePlexStreamInfo, type PlexResolvedStream } from './plex.js';
 import { getSettings, type HwAccelMode, type StreamQuality } from './settings.js';
 import { TsContinuityNormalizer } from './tsNormalizer.js';
 
@@ -550,6 +550,7 @@ export function buildFfmpegArgs(params: {
   quality?: StreamQuality;
   channelName?: string;
   fontPath?: string | null;
+  preferredAudioIndex?: number;
 }): string[] {
   const {
     slot,
@@ -561,6 +562,7 @@ export function buildFfmpegArgs(params: {
     quality = '720p',
     channelName,
     fontPath,
+    preferredAudioIndex,
   } = params;
   const spec = getStreamQualitySpec(quality);
 
@@ -683,6 +685,9 @@ export function buildFfmpegArgs(params: {
       ...(isLiveStream ? [] : ['-ss', seekStr]),
       '-i',
       sourceUrls[0],
+      ...(preferredAudioIndex !== undefined && preferredAudioIndex >= 0
+        ? ['-map', '0:v:0', '-map', `0:a:${preferredAudioIndex}?`]
+        : []),
     );
   }
 
@@ -767,9 +772,14 @@ export function recordTuneEvent(
   return { durationSec, isSurfFlip };
 }
 
+interface ResolvedSlotMedia {
+  urls: string[];
+  preferredAudioIndex?: number;
+}
+
 interface PrefetchedSlot {
   slotId: number;
-  urlsPromise: Promise<string[]>;
+  mediaPromise: Promise<ResolvedSlotMedia>;
 }
 
 class ChannelStreamSession {
@@ -777,7 +787,7 @@ class ChannelStreamSession {
   private readonly db: DB;
   private readonly resolveYoutubeUrl: (videoId: string, quality?: StreamQuality) => Promise<ResolvedStreamSource>;
   private readonly resolveYoutubeLiveUrl: (target: string, quality?: StreamQuality) => Promise<ResolvedStreamSource>;
-  private readonly resolvePlexUrl: (ratingKey: string) => Promise<string | null>;
+  private readonly resolvePlexStream: (ratingKey: string) => Promise<PlexResolvedStream | null>;
   private readonly urlCache: YoutubeUrlCache;
   private readonly getActiveHwAccel: () => ActiveHwAccel;
   private readonly gracePeriodMs: number;
@@ -810,7 +820,12 @@ class ChannelStreamSession {
     this.db = db;
     this.resolveYoutubeUrl = deps.resolveYoutubeUrl ?? defaultResolveYoutubeUrl;
     this.resolveYoutubeLiveUrl = deps.resolveYoutubeLiveUrl ?? defaultResolveYoutubeLiveUrl;
-    this.resolvePlexUrl = deps.resolvePlexUrl ?? ((key) => resolvePlexStreamUrl(db, key));
+    this.resolvePlexStream = deps.resolvePlexUrl
+      ? async (key) => {
+          const url = await deps.resolvePlexUrl!(key);
+          return url ? { url } : null;
+        }
+      : (key) => resolvePlexStreamInfo(db, key);
     this.urlCache = urlCache;
     this.getActiveHwAccel = getActiveHwAccel;
     this.gracePeriodMs = deps.gracePeriodMs ?? 5000;
@@ -886,7 +901,7 @@ class ChannelStreamSession {
     return getSettings(this.db).yt_stream_quality;
   }
 
-  private async resolveSlotUrls(slot: ScheduleSlotRow, quality: StreamQuality): Promise<string[]> {
+  private async resolveSlotMedia(slot: ScheduleSlotRow, quality: StreamQuality): Promise<ResolvedSlotMedia> {
     if (slot.item_type === 'youtube') {
       try {
         const urls = await this.urlCache.getOrResolve('vod', slot.external_id, quality, () =>
@@ -895,43 +910,44 @@ class ChannelStreamSession {
         this.db
           .prepare('UPDATE videos SET last_aired_at = CURRENT_TIMESTAMP WHERE yt_video_id = ?')
           .run(slot.external_id);
-        return urls;
+        return { urls };
       } catch (err) {
         this.logger.warn(
           `Channel ${this.channelId}: failed to resolve YouTube ${slot.external_id}: ${err instanceof Error ? err.message : String(err)}`,
         );
-        return [];
+        return { urls: [] };
       }
     }
     if (slot.item_type === 'youtube_live') {
       try {
-        return await this.urlCache.getOrResolve('live', slot.external_id, quality, () =>
+        const urls = await this.urlCache.getOrResolve('live', slot.external_id, quality, () =>
           this.resolveYoutubeLiveUrl(slot.external_id, quality),
         );
+        return { urls };
       } catch (err) {
         this.logger.warn(
           `Channel ${this.channelId}: failed to resolve YouTube Live ${slot.external_id}: ${err instanceof Error ? err.message : String(err)}`,
         );
-        return [];
+        return { urls: [] };
       }
     }
     if (slot.item_type === 'jellyfin_movie') {
       const jfUrl = buildJellyfinStreamUrl(this.db, slot.external_id);
       if (!jfUrl) {
         this.logger.warn(`Channel ${this.channelId}: Jellyfin URL/API key missing for ${slot.external_id}`);
-        return [];
+        return { urls: [] };
       }
-      return [jfUrl];
+      return { urls: [jfUrl] };
     }
     if (slot.item_type === 'plex_movie') {
-      const plexUrl = await this.resolvePlexUrl(slot.external_id);
-      if (!plexUrl) {
+      const plex = await this.resolvePlexStream(slot.external_id);
+      if (!plex?.url) {
         this.logger.warn(`Channel ${this.channelId}: Plex stream resolution failed for ${slot.external_id}`);
-        return [];
+        return { urls: [] };
       }
-      return [plexUrl];
+      return { urls: [plex.url], preferredAudioIndex: plex.audioStreamIndex };
     }
-    return [];
+    return { urls: [] };
   }
 
   private spawnSegmentProcess(params: {
@@ -1011,7 +1027,7 @@ class ChannelStreamSession {
     if (!forceCpuFallback) {
       this.prefetchedSlot = {
         slotId: upcomingSlot.id,
-        urlsPromise: this.resolveSlotUrls(upcomingSlot, quality),
+        mediaPromise: this.resolveSlotMedia(upcomingSlot, quality),
       };
     }
 
@@ -1057,6 +1073,7 @@ class ChannelStreamSession {
       let seekOffsetSec = 0;
       let remainingSec = 60;
       let sourceUrls: string[] = [];
+      let preferredAudioIndex: number | undefined;
 
       const prefetched = this.prefetchedSlot;
       this.prefetchedSlot = null;
@@ -1082,11 +1099,12 @@ class ChannelStreamSession {
           sourceUrls = [];
           remainingSec = Math.min(remainingSec, 15);
         } else if (slot.item_type !== 'maintenance') {
-          if (prefetched && prefetched.slotId === slot.id) {
-            sourceUrls = await prefetched.urlsPromise;
-          } else {
-            sourceUrls = await this.resolveSlotUrls(slot, quality);
-          }
+          const resolved =
+            prefetched && prefetched.slotId === slot.id
+              ? await prefetched.mediaPromise
+              : await this.resolveSlotMedia(slot, quality);
+          sourceUrls = resolved.urls;
+          preferredAudioIndex = resolved.preferredAudioIndex;
           if (sourceUrls.length === 0) {
             remainingSec = 15;
           }
@@ -1123,6 +1141,7 @@ class ChannelStreamSession {
         quality,
         channelName,
         fontPath: this.fontPath,
+        preferredAudioIndex,
       });
 
       this.logger.info(
